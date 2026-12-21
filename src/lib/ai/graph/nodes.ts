@@ -20,19 +20,29 @@ import { AppError, SecondConfirmationRequiredError } from "@/lib/errors";
 import type { GenieStateType } from "./state";
 
 const EDIT_WORDS = ["make it", "swap", "change", "remove", "instead", "less spicy", "more spicy", "add ", "replace"];
-export function classifyExplicitYes(text: string): boolean {
+export function classifyExplicitYes(text: string, lastAssistantText?: string): boolean {
   const t = text.trim().toLowerCase();
   if (!t) return false;
+  // A question is never a placement confirmation (e.g. "ok ... is there any sandwich?")
+  if (t.includes("?")) return false;
   if (/\b(don't|do not|never|not)\s+(place|confirm|order)\b/.test(t)) return false;
   if (EDIT_WORDS.some((w) => t.includes(w))) return false;
   const normalized = t.replace(/[.!?,]+$/g, "").trim();
-  const phrases = [
-    "yes", "yes please", "yes place it", "yes, place it", "confirm", "confirm order", "confirm please",
-    "place the order", "place it", "place order", "go ahead", "yes confirm", "yes, confirm",
-    "sure", "ok place it", "okay place it", "order please", "please place it", "yes go ahead",
+  const explicitPlacePhrases = [
+    "yes place it", "yes, place it", "confirm order", "confirm please", "place the order", "place it",
+    "place order", "yes confirm", "yes, confirm", "ok place it", "okay place it", "order please",
+    "please place it", "yes go ahead",
   ];
-  if (phrases.includes(normalized)) return true;
-  return /^(yes|confirm|place it|place the order|go ahead|sure)\b/.test(normalized) && normalized.length <= 40;
+  if (explicitPlacePhrases.includes(normalized)) return true;
+  if (explicitPlacePhrases.some((p) => normalized.startsWith(p)) && normalized.length <= 60) return true;
+  // Bare affirmatives ("yes", "ok", "sure", "confirm") only count when the
+  // assistant's last message actually asked to place/confirm the preview.
+  // An "ok" answering some other question must never place an order.
+  const bare = ["yes", "yes please", "sure", "ok", "okay", "confirm", "go ahead"].includes(normalized)
+    || /^(yes|ok|okay|sure|confirm|go ahead)\b/.test(normalized) && normalized.length <= 40;
+  if (!bare) return false;
+  const last = (lastAssistantText || "").toLowerCase();
+  return /shall i[^?]*\b(place|confirm)\b|just say yes|say yes|please confirm|confirm (this|the) order|go ahead and place|ready to place|place this order\?/.test(last);
 }
 
 export const GENIE_SYSTEM_PROMPT = [
@@ -254,12 +264,14 @@ export function createGenieNodes(deps: { user: UserDTO }) {
     const clientEvent = parseClientEvent(state.clientEventJson);
     const lastHuman = [...state.messages].reverse().find((m) => isHumanMessage(m));
     const lastText = lastHuman ? messageText(lastHuman) : "";
+    const lastAssistant = [...state.messages].reverse().find((m) => isAIMessage(m));
+    const lastAssistantText = lastAssistant ? messageText(lastAssistant) : "";
     const lastId = lastHuman?.id ?? randomUUID();
 
     const wantsConfirm =
       clientEvent?.type === "confirm" && (!clientEvent.confirmationId || clientEvent.confirmationId === pending.id)
         ? true
-        : classifyExplicitYes(lastText);
+        : classifyExplicitYes(lastText, lastAssistantText);
     if (!wantsConfirm) return {};
 
     const grant = await grantConsent(
