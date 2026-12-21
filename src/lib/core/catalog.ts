@@ -217,6 +217,7 @@ export async function getMenu(restaurantId: string, profile: ProfileLike): Promi
 const QUERY_SYNONYMS: Record<string, string[]> = {
   dessert: ["gulab", "custard", "ice cream", "icecream", "cake", "kheer", "jalebi", "rasmalai", "brownie", "pudding", "halwa", "waffle", "muffin", "pastry"],
   sweet: ["gulab", "custard", "ice cream", "icecream", "cake", "kheer", "jalebi", "rasmalai", "brownie", "pudding", "halwa"],
+  breakfast: ["dosa", "idli", "upma", "poha", "paratha", "uttapam", "sandwich", "toast"],
 };
 
 function expandQuery(q: string): string[] {

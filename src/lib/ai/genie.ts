@@ -71,7 +71,9 @@ async function* eventsFromGraph(
             yield { type: "tool-call", toolName: tc.name, args: tc.args };
           }
           const text = messageText(msg);
-          if (text) yield { type: "text", text };
+          // Suppress pre-tool narration: messages that call tools often repeat
+          // themselves in the final answer, which duplicated text in the UI.
+          if (text && !(msg.tool_calls && msg.tool_calls.length > 0)) yield { type: "text", text };
         } else if (isToolMessage(msg)) {
           const toolName = (msg as unknown as { name?: string }).name ?? "tool";
           yield { type: "tool-result", toolName, result: parseToolResult(messageText(msg)) };
