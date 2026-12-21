@@ -1,0 +1,66 @@
+import { cookies } from "next/headers";
+import { NextResponse } from "next/server";
+import { parseBearerToken } from "@/lib/auth";
+import { authenticateToken, type UserDTO } from "@/lib/core/users";
+import { AppError, unauthorized } from "@/lib/errors";
+
+export const AUTH_COOKIE = "twiggy_token";
+
+export async function getRequestUser(request: Request): Promise<UserDTO> {
+  const bearer = parseBearerToken(request.headers.get("authorization"));
+  if (bearer) return authenticateToken(bearer);
+  const store = await cookies();
+  const token = store.get(AUTH_COOKIE)?.value;
+  if (token) return authenticateToken(token);
+  throw unauthorized();
+}
+
+export function jsonError(error: unknown): NextResponse {
+  if (error instanceof AppError) {
+    return NextResponse.json(
+      { error: error.code, message: error.message, details: error.details ?? null },
+      { status: error.status }
+    );
+  }
+  console.error(error);
+  return NextResponse.json({ error: "INTERNAL_ERROR", message: "Internal server error" }, { status: 500 });
+}
+
+export async function readJson(request: Request): Promise<Record<string, unknown>> {
+  try {
+    const body = await request.json();
+    if (body && typeof body === "object") return body as Record<string, unknown>;
+    return {};
+  } catch {
+    return {};
+  }
+}
+
+export function str(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim().length > 0 ? value : undefined;
+}
+export function num(value: unknown): number | undefined {
+  if (value === null || value === undefined || value === "") return undefined;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : undefined;
+}
+export function bool(value: unknown): boolean | undefined {
+  if (value === "true" || value === true) return true;
+  if (value === "false" || value === false) return false;
+  return undefined;
+}
+export function strArray(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value.filter((v): v is string => typeof v === "string");
+}
+
+export function setAuthCookie(response: NextResponse, token: string) {
+  response.cookies.set(AUTH_COOKIE, token, {
+    httpOnly: true,
+    sameSite: "lax",
+    path: "/",
+    maxAge: 60 * 60 * 24 * 7,
+    secure: process.env.NODE_ENV === "production",
+  });
+  return response;
+}
