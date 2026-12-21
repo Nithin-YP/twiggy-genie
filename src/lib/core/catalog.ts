@@ -214,6 +214,22 @@ export async function getMenu(restaurantId: string, profile: ProfileLike): Promi
   };
 }
 
+const QUERY_SYNONYMS: Record<string, string[]> = {
+  dessert: ["gulab", "custard", "ice cream", "icecream", "cake", "kheer", "jalebi", "rasmalai", "brownie", "pudding", "halwa", "waffle", "muffin", "pastry"],
+  sweet: ["gulab", "custard", "ice cream", "icecream", "cake", "kheer", "jalebi", "rasmalai", "brownie", "pudding", "halwa"],
+};
+
+function expandQuery(q: string): string[] {
+  const terms = new Set<string>([q]);
+  for (const word of q.split(/\s+/)) {
+    terms.add(word);
+    const syns = QUERY_SYNONYMS[word];
+    if (syns) for (const s of syns) terms.add(s);
+  }
+  if (q.includes("dessert")) for (const s of QUERY_SYNONYMS.dessert) terms.add(s);
+  return [...terms].filter((t) => t.length > 0);
+}
+
 export interface DishSearchInput {
   query?: string;
   city?: string;
@@ -233,12 +249,13 @@ export async function searchCompliantDishes(profile: ProfileLike, input: DishSea
   const allergenModel = await loadAllergenModel();
   const profileAllergens = normalizeAllergens(profile.allergens ?? []);
   const q = input.query?.trim().toLowerCase();
+  const terms = q ? expandQuery(q) : [];
   const out: Array<DishDTO & { restaurant: RestaurantDTO }> = [];
   for (const r of rows) {
     const rest = toRestaurant(r);
     for (const raw of r.dishes) {
       const dish = toDish(raw);
-      if (q && !dish.name.toLowerCase().includes(q) && !rest.cuisine.toLowerCase().includes(q) && !rest.name.toLowerCase().includes(q)) continue;
+      if (terms.length > 0 && !terms.some((t) => dish.name.toLowerCase().includes(t) || rest.cuisine.toLowerCase().includes(t) || rest.name.toLowerCase().includes(t))) continue;
       if (input.minSpice !== undefined && dish.spiceLevel < input.minSpice) continue;
       if (input.maxPrice !== undefined && dish.price > input.maxPrice) continue;
       const eta = etaMinutesForDish(dish, rest, profile);
