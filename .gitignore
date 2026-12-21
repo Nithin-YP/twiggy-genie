@@ -6,4 +6,5 @@ data/raw/*.zip
 dist/
 *.log
 *.tsbuildinfo
+data/*.pid
 scripts/eval-results-*.json
