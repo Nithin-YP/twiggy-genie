@@ -1,0 +1,9 @@
+node_modules
+.next
+.env
+.env.local
+.git
+data/raw
+data/*.pid
+scripts/eval-results-*.json
+tsconfig.tsbuildinfo
