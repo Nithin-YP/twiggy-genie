@@ -18,6 +18,7 @@ export interface UserDTO {
 }
 
 export interface ProfileInput {
+  displayName?: string | null;
   addressText?: string | null;
   lat?: number | null;
   lng?: number | null;
@@ -55,6 +56,9 @@ export function toUserDTO(u: {
 }
 
 function validateProfileInput(input: ProfileInput) {
+  if (input.displayName !== undefined && input.displayName !== null && input.displayName.trim().length > 60) {
+    throw validationError("displayName must be 60 characters or fewer");
+  }
   if (input.diet !== undefined && !VALID_DIETS.has(input.diet)) {
     throw validationError("diet must be one of veg, jain, eggetarian, nonveg");
   }
@@ -174,6 +178,9 @@ export async function updateProfile(userId: string, input: ProfileInput): Promis
   if (input.budget !== undefined) data.budget = input.budget;
   await prisma.$transaction(async (tx) => {
     await tx.profile.update({ where: { userId: user.id }, data });
+    if (input.displayName !== undefined) {
+      await tx.user.update({ where: { id: user.id }, data: { displayName: input.displayName?.trim() || null } });
+    }
     // Guardrail-relevant profile changes invalidate any outstanding previews.
     await tx.confirmation.updateMany({
       where: { userId: user.id, status: { in: ["ISSUED", "AWAITING_SECOND"] } },

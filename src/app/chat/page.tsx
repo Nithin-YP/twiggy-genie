@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { FormEvent, KeyboardEvent } from "react";
+import type { FormEvent, KeyboardEvent, ReactNode } from "react";
 import Link from "next/link";
 
 interface ChatMsg {
@@ -132,12 +132,114 @@ async function jsonErrorMessage(res: Response): Promise<{ message: string; code:
   }
 }
 
-function isConfirmLike(text: string): boolean {
-  const t = text.trim().toLowerCase();
-  if (!t || t.length > 40) return false;
-  if (/(make it|swap|change|remove|instead|less spicy|more spicy|add |replace)/.test(t)) return false;
-  if (/(don't|do not|never|not)\s+(place|confirm|order)/.test(t)) return false;
-  return /^(yes|confirm|place it|place the order|go ahead|sure|ok|okay|order please)\b/.test(t);
+const WELCOME_MESSAGE =
+  "Hi, I'm Genie. Tell me what you're craving — a budget, a spice level, a cuisine — and I'll only suggest dishes that fit your diet and allergens. Your cart and the exact total will appear on the right.";
+
+const CHAT_STORAGE_PREFIX = "twiggy_genie_chat_v1_";
+
+function chatStorageKey(userId: string): string {
+  return CHAT_STORAGE_PREFIX + userId;
+}
+
+function loadStoredMessages(userId: string): ChatMsg[] | null {
+  try {
+    const raw = window.sessionStorage.getItem(chatStorageKey(userId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return null;
+    const clean = parsed.filter((m): m is ChatMsg => {
+      if (!m || typeof m !== "object") return false;
+      const msg = m as Partial<ChatMsg>;
+      return (
+        typeof msg.id === "string" &&
+        typeof msg.content === "string" &&
+        msg.content.trim().length > 0 &&
+        (msg.role === "user" || msg.role === "assistant")
+      );
+    });
+    const capped = clean.slice(-80);
+    return capped.length > 0 ? capped : null;
+  } catch {
+    return null;
+  }
+}
+
+const TOOL_LABELS: Record<string, string> = {
+  search_restaurants: "Searched restaurants",
+  search_dishes: "Searched dishes",
+  get_menu: "Read the menu",
+  add_to_cart: "Added to cart",
+  set_cart_qty: "Updated cart quantity",
+  view_cart: "Checked the cart",
+  preview_order: "Prepared the order preview",
+  track_order: "Checked order tracking",
+  cancel_order: "Cancelled the order",
+};
+
+function toolLabel(name: string): string {
+  return TOOL_LABELS[name] ?? name.replace(/_/g, " ");
+}
+
+/** Small safe Markdown subset: **bold**, `code` and "- " bullet lists. */
+function renderInline(text: string, keyPrefix: string): ReactNode[] {
+  const nodes: ReactNode[] = [];
+  const pattern = /\*\*([^*]+)\*\*|`([^`]+)`/g;
+  let last = 0;
+  let match: RegExpExecArray | null;
+  let i = 0;
+  while ((match = pattern.exec(text)) !== null) {
+    if (match.index > last) nodes.push(text.slice(last, match.index));
+    if (match[1] !== undefined) {
+      nodes.push(<strong key={keyPrefix + "-b" + i}>{match[1]}</strong>);
+    } else if (match[2] !== undefined) {
+      nodes.push(
+        <code key={keyPrefix + "-c" + i} className="inline-code">
+          {match[2]}
+        </code>
+      );
+    }
+    last = pattern.lastIndex;
+    i++;
+  }
+  if (last < text.length) nodes.push(text.slice(last));
+  return nodes;
+}
+
+function RichText({ content }: { content: string }) {
+  const lines = content.replace(/\r\n/g, "\n").split("\n");
+  const blocks: ReactNode[] = [];
+  let bullets: string[] = [];
+  let blockKey = 0;
+  const flushBullets = () => {
+    if (bullets.length === 0) return;
+    const key = "ul-" + blockKey++;
+    blocks.push(
+      <ul key={key} className="md-list">
+        {bullets.map((b, i) => (
+          <li key={key + "-li-" + i}>{renderInline(b, key + "-" + i)}</li>
+        ))}
+      </ul>
+    );
+    bullets = [];
+  };
+  for (const line of lines) {
+    const bullet = /^\s*[-*•]\s+(.*)$/.exec(line);
+    if (bullet) {
+      bullets.push(bullet[1]);
+      continue;
+    }
+    flushBullets();
+    if (line.trim()) {
+      const key = "p-" + blockKey++;
+      blocks.push(
+        <p key={key} className="md-p">
+          {renderInline(line, key)}
+        </p>
+      );
+    }
+  }
+  flushBullets();
+  return <>{blocks}</>;
 }
 
 function extractPreview(result: unknown): PreviewState | null {
@@ -162,13 +264,9 @@ export default function ChatPage() {
   const [checking, setChecking] = useState(true);
   const [me, setMe] = useState<MeUser | null>(null);
   const [messages, setMessages] = useState<ChatMsg[]>([
-    {
-      id: "welcome",
-      role: "assistant",
-      content:
-        "Hi, I'm Genie. Tell me what you're craving — a budget, a spice level, a cuisine — and I'll only suggest dishes that fit your diet and allergens. Your cart and the exact total will appear on the right.",
-    },
+    { id: "welcome", role: "assistant", content: WELCOME_MESSAGE },
   ]);
+  const [historyReady, setHistoryReady] = useState(false);
   const [traces, setTraces] = useState<Record<string, TraceEntry[]>>({});
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
@@ -225,6 +323,9 @@ export default function ChatPage() {
         const data = (await res.json()) as { user: MeUser };
         if (cancelled) return;
         setMe(data.user);
+        const stored = loadStoredMessages(data.user.id);
+        if (stored) setMessages(stored);
+        setHistoryReady(true);
         setChecking(false);
         await refreshCart();
       } catch {
@@ -235,6 +336,18 @@ export default function ChatPage() {
       cancelled = true;
     };
   }, [refreshCart]);
+
+  // Keep the conversation for this browser tab so reloads and page navigation
+  // do not wipe it. Scoped per signed-in user; cleared when the tab closes.
+  useEffect(() => {
+    if (!historyReady || !me) return;
+    try {
+      const toSave = messages.filter((m) => m.content.trim().length > 0).slice(-80);
+      window.sessionStorage.setItem(chatStorageKey(me.id), JSON.stringify(toSave));
+    } catch {
+      // Session storage can be unavailable (private mode or quota); chat still works in memory.
+    }
+  }, [messages, me, historyReady]);
 
   function addTrace(assistantId: string, entry: TraceEntry) {
     setTraces((prev) => {
@@ -250,9 +363,9 @@ export default function ChatPage() {
     const assistantId = uid();
     const assistantMsg: ChatMsg = { id: assistantId, role: "assistant", content: "" };
     const history: ChatMsg[] = [...messages, userMsg];
-    const clientEvent =
-      preview && isConfirmLike(text) ? { type: "confirm" as const, confirmationId: preview.confirmationId } : undefined;
-
+    // Typed chat never asserts consent from the browser: the server classifies
+    // the words against Genie's last question. The Confirm buttons below use
+    // the dedicated confirmation endpoints instead.
     setMessages((prev) => [...prev, userMsg, assistantMsg]);
     setInput("");
     setBusy(true);
@@ -316,7 +429,7 @@ export default function ChatPage() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: "include",
-        body: JSON.stringify(clientEvent ? { messages: history, clientEvent } : { messages: history }),
+        body: JSON.stringify({ messages: history }),
       });
 
       if (!res.ok) {
@@ -372,6 +485,13 @@ export default function ChatPage() {
       setStreamingId(null);
       await refreshCart();
     }
+  }
+
+  function startNewChat() {
+    if (busy) return;
+    setMessages([{ id: "welcome-" + uid(), role: "assistant", content: WELCOME_MESSAGE }]);
+    setTraces({});
+    setChatError(null);
   }
 
   function handleComposerSubmit(e: FormEvent) {
@@ -668,9 +788,14 @@ export default function ChatPage() {
             <div className="chat-head">
               <div>
                 <h2>Genie</h2>
-                <p>Tool activity is shown under each reply, so you can see exactly what Genie did.</p>
+                <p>Your diet, allergens, city and budget rules are applied to every suggestion and order.</p>
               </div>
-              {profileLine ? <span className="chip">{profileLine}</span> : null}
+              <div className="chat-head-side">
+                {profileLine ? <span className="chip">{profileLine}</span> : null}
+                <button type="button" className="btn btn-ghost btn-small" onClick={startNewChat} disabled={busy}>
+                  New chat
+                </button>
+              </div>
             </div>
 
             {chatError ? (
@@ -692,7 +817,7 @@ export default function ChatPage() {
                       <div className="msg-meta">{m.role === "user" ? "You" : "Genie"}</div>
                       <div className={m.role === "user" ? "bubble bubble-user" : "bubble bubble-assistant"}>
                         {m.content ? (
-                          m.content
+                          m.role === "assistant" ? <RichText content={m.content} /> : m.content
                         ) : isStreamingThis ? (
                           <span>
                             <span className="typing-dot" aria-hidden="true" />
@@ -704,20 +829,27 @@ export default function ChatPage() {
                       </div>
                     </div>
                     {turnTraces.length > 0 ? (
-                      <div className="tool-trace">
-                        <div className="trace-title">Tool activity</div>
+                      <details className="tool-trace trace-details">
+                        <summary className="trace-summary">
+                          Show steps Genie took ({turnTraces.filter((t) => t.kind === "tool-call").length})
+                        </summary>
                         <div className="trace-list">
                           {turnTraces.map((t) => (
                             <div key={t.id} className={t.kind === "tool-call" ? "trace-item trace-use" : "trace-item trace-result"}>
                               <div className="trace-head">
-                                <span className="trace-kind">{t.kind === "tool-call" ? "Calling" : "Result"}</span>
-                                <span className="trace-name">{t.toolName}</span>
+                                <span className="trace-kind">{t.kind === "tool-call" ? "Called" : "Result"}</span>
+                                <span className="trace-name">{toolLabel(t.toolName)}</span>
                               </div>
-                              {t.body ? <pre className="trace-body">{t.body}</pre> : null}
+                              {t.body ? (
+                                <details className="trace-raw">
+                                  <summary>Details</summary>
+                                  <pre className="trace-body">{t.body}</pre>
+                                </details>
+                              ) : null}
                             </div>
                           ))}
                         </div>
-                      </div>
+                      </details>
                     ) : null}
                   </div>
                 );
@@ -752,8 +884,8 @@ export default function ChatPage() {
                 </div>
               </form>
               <p className="composer-hint mb-0">
-                Press Enter to send. After a preview, you can confirm here in the cart panel — or type “yes” in chat:
-                confirm in chat also works when a preview is waiting.
+                Press Enter to send, Shift+Enter for a new line. After an order preview appears, confirm with the
+                button in the cart panel or type “yes” in chat.
               </p>
             </div>
           </section>
@@ -874,7 +1006,7 @@ export default function ChatPage() {
                       {previewBusy ? "Previewing…" : preview ? "Preview again" : "Preview order"}
                     </button>
                     <p className="hint mb-0">
-                      Preview freezes the exact total. Then confirm here — or type “yes” in chat to confirm in chat.
+                      Preview freezes the exact total before you confirm — nothing is ordered yet.
                     </p>
                   </div>
                 </>
@@ -977,7 +1109,7 @@ export default function ChatPage() {
                   )}
                   {placeBusy ? <p className="hint">Placing your order…</p> : null}
                   <p className="hint mb-0 mt-8">
-                    Prefer chat? Type “yes” in chat to confirm in chat instead of using these buttons.
+                    You can also type “yes” in chat to confirm this preview instead of using the button.
                   </p>
                 </div>
               ) : null}

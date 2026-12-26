@@ -19,8 +19,6 @@ export interface ChatMessageInput {
   content: string;
 }
 
-type GenieClientEvent = { type: "confirm"; confirmationId?: string } | null;
-
 function ndjsonStream(events: AsyncIterable<Record<string, unknown>>): Response {
   const encoder = new TextEncoder();
   const stream = new ReadableStream<Uint8Array>({
@@ -87,7 +85,6 @@ async function* eventsFromGraph(
 export async function runGenieTurn(input: {
   user: UserDTO;
   messages: ChatMessageInput[];
-  clientEvent?: GenieClientEvent;
 }): Promise<Response> {
   const user = input.user;
   const profile = user.profile;
@@ -109,7 +106,6 @@ export async function runGenieTurn(input: {
     messages: history,
     userId: user.id,
     profileJson: JSON.stringify({ diet: profile.diet, allergens: profile.allergens, city: profile.city, budget: profile.budget }),
-    clientEventJson: JSON.stringify(input.clientEvent ?? null),
     placedOrder: null,
     finalText: "",
   };

@@ -15,7 +15,15 @@ export async function PATCH(request: Request) {
   try {
     const authUser = await getRequestUser(request);
     const body = await readJson(request);
+    // An empty displayName clears it (header falls back to the email).
+    const displayName =
+      body.displayName === undefined
+        ? undefined
+        : typeof body.displayName === "string" && body.displayName.trim().length > 0
+          ? body.displayName.trim()
+          : null;
     const user = await updateProfile(authUser.id, {
+      displayName,
       addressText: body.addressText === null ? null : str(body.addressText),
       lat: body.lat === null ? null : num(body.lat),
       lng: body.lng === null ? null : num(body.lng),

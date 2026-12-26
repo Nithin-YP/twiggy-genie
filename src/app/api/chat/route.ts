@@ -1,4 +1,4 @@
-import { getRequestUser, jsonError, readJson, str } from "@/lib/api-helpers";
+import { getRequestUser, jsonError, readJson } from "@/lib/api-helpers";
 import { runGenieTurn, type ChatMessageInput } from "@/lib/ai/genie";
 
 export async function POST(request: Request) {
@@ -14,11 +14,9 @@ export async function POST(request: Request) {
         content: typeof m.content === "string" ? m.content : "",
       }))
       .filter((m) => m.content.length > 0);
-    const ev = body.clientEvent && typeof body.clientEvent === "object" ? (body.clientEvent as Record<string, unknown>) : null;
-    const clientEvent = ev?.type === "confirm"
-      ? { type: "confirm" as const, confirmationId: str(ev.confirmationId) }
-      : null;
-    const res = await runGenieTurn({ user, messages, clientEvent });
+    // Order confirmation is verified server-side from the user's own words
+    // and Genie's last question; the request body cannot assert consent.
+    const res = await runGenieTurn({ user, messages });
     return res;
   } catch (error) {
     return jsonError(error);

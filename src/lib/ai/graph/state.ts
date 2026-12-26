@@ -9,7 +9,6 @@ export const GenieState = Annotation.Root({
   ...MessagesAnnotation.spec,
   userId: Annotation<string>,
   profileJson: Annotation<string>,
-  clientEventJson: Annotation<string>,
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   placedOrder: Annotation<any>({
     reducer: (a, b) => b ?? a,

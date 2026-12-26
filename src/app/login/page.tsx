@@ -10,6 +10,7 @@ const DIETS = [
   { value: "eggetarian", label: "Eggetarian" },
   { value: "nonveg", label: "Non-veg" },
 ] as const;
+const ALLERGENS = ["dairy", "gluten", "soy", "peanut", "tree_nut", "egg", "shellfish"] as const;
 
 async function errorMessage(res: Response): Promise<string> {
   try {
@@ -27,6 +28,7 @@ export default function LoginPage() {
   const [displayName, setDisplayName] = useState("");
   const [city, setCity] = useState<string>("Bengaluru");
   const [diet, setDiet] = useState<string>("veg");
+  const [allergens, setAllergens] = useState<string[]>([]);
   const [budget, setBudget] = useState<string>("500");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -69,6 +71,7 @@ export default function LoginPage() {
             profile: {
               city,
               diet,
+              allergens,
               budget: budgetNum !== null && Number.isFinite(budgetNum) ? budgetNum : null,
             },
           }),
@@ -219,6 +222,26 @@ export default function LoginPage() {
                       ))}
                     </select>
                   </div>
+                </div>
+                <div className="form-group">
+                  <span className="label" id="signup-allergens-label">Allergens to avoid (optional)</span>
+                  <div className="allergen-grid" role="group" aria-labelledby="signup-allergens-label">
+                    {ALLERGENS.map((a) => (
+                      <label key={a} className="check-label">
+                        <input
+                          type="checkbox"
+                          checked={allergens.includes(a)}
+                          onChange={(e) =>
+                            setAllergens((prev) =>
+                              e.target.checked ? [...prev, a] : prev.filter((x) => x !== a)
+                            )
+                          }
+                        />
+                        {a.replace(/_/g, " ")}
+                      </label>
+                    ))}
+                  </div>
+                  <div className="hint">Dishes containing any selected allergen are blocked for your account. You can update this anytime in Profile.</div>
                 </div>
                 <div className="form-group">
                   <label className="label" htmlFor="budget">Budget (₹)</label>

@@ -10,7 +10,6 @@ const LINKS = [
   { href: "/browse", label: "Browse" },
   { href: "/orders", label: "Orders" },
   { href: "/profile", label: "Profile" },
-  { href: "/login", label: "Login" },
 ] as const;
 
 interface MeUser {
@@ -78,11 +77,18 @@ export default function Nav() {
         <div className="nav-actions">
           {!checking && user ? (
             <>
-              <span className="nav-user">{user.displayName || user.email || ""}</span>
+              <span className="nav-user" title={user.email ?? undefined}>
+                {user.displayName || user.email || ""}
+              </span>
               <button type="button" className="btn btn-ghost btn-small" onClick={handleLogout} disabled={loggingOut}>
                 {loggingOut ? "Logging out…" : "Logout"}
               </button>
             </>
+          ) : null}
+          {!checking && !user ? (
+            <Link href="/login" className={pathname === "/login" ? "nav-link nav-link-login active" : "nav-link nav-link-login"}>
+              Log in
+            </Link>
           ) : null}
         </div>
       </div>

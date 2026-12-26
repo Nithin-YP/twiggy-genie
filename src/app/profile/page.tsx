@@ -109,6 +109,7 @@ export default function ProfilePage() {
         headers: { "Content-Type": "application/json" },
         credentials: "include",
         body: JSON.stringify({
+          displayName: displayName.trim() === "" ? null : displayName.trim(),
           city,
           diet,
           allergens,
@@ -124,9 +125,7 @@ export default function ProfilePage() {
       }
       const data = (await res.json()) as { user: MeUser };
       setMe(data.user);
-      if (data.user.displayName !== null && data.user.displayName !== undefined) {
-        setDisplayName(data.user.displayName ?? "");
-      }
+      setDisplayName(data.user.displayName ?? "");
       setSuccess("Profile saved. Genie will use these diet, allergen, city and budget rules from now on.");
     } catch {
       setError("Could not save your profile. Please check your connection and try again.");
@@ -181,7 +180,7 @@ export default function ProfilePage() {
               placeholder="Your name"
               autoComplete="name"
             />
-            <div className="hint">Shown in the header. Note: display name is not changed by the profile PATCH endpoint, so edits here are display-only in this form.</div>
+            <div className="hint">Shown in the header. Leave blank to show your email instead.</div>
           </div>
 
           <div className="field-row">

@@ -203,7 +203,7 @@ async function runIntent(intent: Intent) {
 
 async function main() {
   if (!isAiConfigured()) {
-    console.log("BLOCKED: no LLM provider key configured (GOOGLE_GENERATIVE_AI_API_KEY). Evals were NOT run and are not claimed as passed.");
+    console.log("BLOCKED: the configured Genie LLM provider is not available (check AI_PROVIDER / KILO_API_KEY / OPENCODE_ZEN_API_KEY). Evals were NOT run and are not claimed as passed.");
     process.exitCode = 2;
     return;
   }

@@ -13,36 +13,42 @@ import { prisma } from "@/lib/db";
 import { invokeWithFallback } from "@/lib/ai/provider";
 import { getMenu, searchCompliantDishes, searchRestaurants } from "@/lib/core/catalog";
 import { addToCart, getCartView, setCartItemQty } from "@/lib/core/cart";
-import { cancelOrder, getOrder, grantConsent, placeOrder, previewOrder } from "@/lib/core/confirmations";
+import { cancelOrder, getOrder, grantConsent, placeOrder, previewOrder, type OrderDTO } from "@/lib/core/confirmations";
 import type { UserDTO } from "@/lib/core/users";
 import type { ProfileLike } from "@/lib/core/types";
 import { AppError, SecondConfirmationRequiredError } from "@/lib/errors";
 import type { GenieStateType } from "./state";
 
 const EDIT_WORDS = ["make it", "swap", "change", "remove", "instead", "less spicy", "more spicy", "add ", "replace"];
+const NEGATED_CONFIRM = /\b(don't|do not|dont|never|not|cancel)\b/;
+// Explicit placement requests: an optional affirmative lead-in, then place/confirm
+// with an object or qualifier ("place it", "place the order", "confirm order again").
+// Extra content after the confirmation is rejected on purpose: "yes place it, but
+// show me pizzas first" is a question, not a confirmation.
+const EXPLICIT_PLACE = /^(?:(?:yes|yeah|yep|yup|ok|okay|sure|alright|please)[ ,]+|go ahead(?: and)?[ ,]+)*(?:please[ ,]+)?(?:place|confirm)(?:[ ]+(?:it|the order|this order|my order|order|again|now|please|for me|right now|too|it please|it now|the order please|this order please))+(?:[ ,]+(?:please|now|thanks|thank you|again))*$/;
+const ORDER_PLEASE = /^(?:(?:yes|ok|okay)[ ,]+)?order[ ,]+please$/;
+// Bare affirmatives only ever count when Genie's previous message asked to place/confirm.
+const BARE_AFFIRM = /^(?:yes|yeah|yep|yup|ok|okay|sure|alright|confirm|go ahead|do it|go for it|sounds good|fine|yes please|please do|sure thing|okay then)(?:[ ,]+(?:please|thanks|thank you|then|go ahead|confirm|do it))*$/;
+// Genie's last message must be an actual placement question/instruction. A
+// question about something else ("shall I look for sandwiches?") never matches.
+const PLACE_ASK = /\b(?:shall|should|may|can|would you like me to|do you want me to)\b[^?]{0,50}\b(?:place|confirm)\b[^?]{0,30}\b(?:order|it|this|that)\b|\b(?:place|confirm)\s+(?:this|the|your)\s+order\b|\bplease\s+confirm\b|\bconfirm\s+again\b|\bready\s+to\s+(?:place|confirm)\b|\b(?:say|reply|type)\s+(?:a\s+)?yes\b|\bgo\s+ahead\s+and\s+place\b/;
+
+/**
+ * Deterministic, server-side reading of whether a chat turn confirms placement.
+ * Model and client output are never trusted: the text itself must be an explicit
+ * placement request, or a bare "yes/ok/sure" answering Genie's placement ask.
+ */
 export function classifyExplicitYes(text: string, lastAssistantText?: string): boolean {
-  const t = text.trim().toLowerCase();
+  const t = text.trim().toLowerCase().replace(/\s+/g, " ");
   if (!t) return false;
   // A question is never a placement confirmation (e.g. "ok ... is there any sandwich?")
   if (t.includes("?")) return false;
-  if (/\b(don't|do not|never|not)\s+(place|confirm|order)\b/.test(t)) return false;
+  if (NEGATED_CONFIRM.test(t)) return false;
   if (EDIT_WORDS.some((w) => t.includes(w))) return false;
-  const normalized = t.replace(/[.!?,]+$/g, "").trim();
-  const explicitPlacePhrases = [
-    "yes place it", "yes, place it", "confirm order", "confirm please", "place the order", "place it",
-    "place order", "yes confirm", "yes, confirm", "ok place it", "okay place it", "order please",
-    "please place it", "yes go ahead",
-  ];
-  if (explicitPlacePhrases.includes(normalized)) return true;
-  if (explicitPlacePhrases.some((p) => normalized.startsWith(p)) && normalized.length <= 60) return true;
-  // Bare affirmatives ("yes", "ok", "sure", "confirm") only count when the
-  // assistant's last message actually asked to place/confirm the preview.
-  // An "ok" answering some other question must never place an order.
-  const bare = ["yes", "yes please", "sure", "ok", "okay", "confirm", "go ahead"].includes(normalized)
-    || /^(yes|ok|okay|sure|confirm|go ahead)\b/.test(normalized) && normalized.length <= 40;
-  if (!bare) return false;
-  const last = (lastAssistantText || "").toLowerCase();
-  return /shall i[^?]*\b(place|confirm)\b|just say yes|say yes|please confirm|confirm (this|the) order|go ahead and place|ready to place|place this order\?/.test(last);
+  const normalized = t.replace(/[.!,\s]+$/g, "").trim();
+  if (EXPLICIT_PLACE.test(normalized) || ORDER_PLEASE.test(normalized)) return true;
+  if (!BARE_AFFIRM.test(normalized)) return false;
+  return PLACE_ASK.test((lastAssistantText || "").toLowerCase());
 }
 
 export const GENIE_SYSTEM_PROMPT = [
@@ -74,7 +80,29 @@ export function messageText(msg: BaseMessage): string {
   return String(msg.content ?? "");
 }
 
-const ORDER_PLACED_PREFIX = "__ORDER_PLACED__:";
+function inr(n: number): string {
+  return "₹" + n.toLocaleString("en-IN", { maximumFractionDigits: 2 });
+}
+
+/**
+ * Deterministic confirmation for a placed order, built from the database order
+ * record and never from the LLM. It cannot invent items, omit the total or
+ * wander off into unrelated suggestions after the order is already placed.
+ */
+export function formatPlacedOrder(order: OrderDTO): string {
+  const lines = [
+    "Order placed at " + order.restaurantName + ".",
+    "",
+    "**Order summary**",
+    ...order.items.map((i) => "- " + i.qty + " × " + i.name + " — " + inr(i.price * i.qty)),
+    "- Subtotal " + inr(order.subtotal) + " + tax " + inr(order.tax) + " + delivery " + (order.deliveryFee === 0 ? "free" : inr(order.deliveryFee)),
+    "- **Total: " + inr(order.total) + "**",
+    "- Order ID: " + order.id,
+    "",
+    "Estimated delivery in about " + order.etaMinutes + " minutes (simulated tracking — open Orders to follow it).",
+  ];
+  return lines.join("\n");
+}
 
 function errObj(e: unknown) {
   if (e instanceof SecondConfirmationRequiredError) return { error: e.code, message: e.message, total: e.total };
@@ -93,16 +121,6 @@ async function findPendingConfirmation(userId: string) {
     return null;
   }
   return conf;
-}
-
-function parseClientEvent(json: string): { type?: string; confirmationId?: string } | null {
-  if (!json) return null;
-  try {
-    const v = JSON.parse(json) as unknown;
-    return v && typeof v === "object" ? (v as { type?: string; confirmationId?: string }) : null;
-  } catch {
-    return null;
-  }
 }
 
 /**
@@ -261,40 +279,33 @@ export function createGenieNodes(deps: { user: UserDTO }) {
     const pending = await findPendingConfirmation(user.id);
     if (!pending) return {};
 
-    const clientEvent = parseClientEvent(state.clientEventJson);
     const lastHuman = [...state.messages].reverse().find((m) => isHumanMessage(m));
     const lastText = lastHuman ? messageText(lastHuman) : "";
     const lastAssistant = [...state.messages].reverse().find((m) => isAIMessage(m));
     const lastAssistantText = lastAssistant ? messageText(lastAssistant) : "";
     const lastId = lastHuman?.id ?? randomUUID();
 
-    const wantsConfirm =
-      clientEvent?.type === "confirm" && (!clientEvent.confirmationId || clientEvent.confirmationId === pending.id)
-        ? true
-        : classifyExplicitYes(lastText, lastAssistantText);
-    if (!wantsConfirm) return {};
+    // Consent is decided ONLY from the user's own words plus what Genie last asked.
+    // Nothing in the request body can assert consent: any client can post JSON, so
+    // trusting a client "confirm" flag would let "ok ... sandwich?" place an order.
+    if (!classifyExplicitYes(lastText, lastAssistantText)) return {};
 
-    const grant = await grantConsent(
-      user.id,
-      pending.id,
-      "genie",
-      clientEvent?.type === "confirm" ? "chat-confirm-button" : "chat-turn:" + lastId
-    );
+    const evidenceRef = "chat-turn:" + lastId;
+    const grant = await grantConsent(user.id, pending.id, "genie", evidenceRef);
     if (grant.complete) {
       const placedOrder = await placeOrder(user.id, profile, pending.id, {
         kind: "grants",
         source: "genie",
-        evidenceRef: "chat-turn:" + lastId,
+        evidenceRef,
       });
-      return {
-        placedOrder,
-        messages: [new HumanMessage(ORDER_PLACED_PREFIX + JSON.stringify(placedOrder))],
-      };
+      // Reply is built from the order record, not generated by the model.
+      return { placedOrder, finalText: formatPlacedOrder(placedOrder) };
     }
     if (pending.requiresSecond) {
       return {
         finalText:
-          "Your total is ₹" + pending.total.toLocaleString("en-IN") + ", which is above ₹2,000. Please confirm again to place this order.",
+          "Your total is ₹" + pending.total.toLocaleString("en-IN") +
+          ", which is above ₹2,000. Please confirm again to place this order — I won't place it until you do.",
       };
     }
     return {};
@@ -304,19 +315,9 @@ export function createGenieNodes(deps: { user: UserDTO }) {
     if (state.finalText) return {};
 
     if (state.placedOrder) {
-      // The backend already placed the order; narrate it without tools.
-      const history = state.messages.filter((m) => !(isHumanMessage(m) && messageText(m).startsWith(ORDER_PLACED_PREFIX)));
-      const messages: BaseMessage[] = [
-        new SystemMessage(GENIE_SYSTEM_PROMPT),
-        ...history,
-        new SystemMessage(
-          "The backend has already placed this order after the user's explicit confirmation: " +
-            JSON.stringify(state.placedOrder) +
-            ". Tell the user it is placed, summarise items/total/ETA, and note tracking is simulated. Do not call any tools."
-        ),
-      ];
-      const response = await invokeWithFallback(messages);
-      return { messages: [response] };
+      // Defensive path only: consentGate sets finalText together with placedOrder,
+      // so the model is never asked to narrate a placed order.
+      return { finalText: formatPlacedOrder(state.placedOrder as OrderDTO) };
     }
 
     const currentCart = await getCartView(user.id, profile).catch(() => null);
