@@ -126,6 +126,7 @@ export default function ProfilePage() {
       const data = (await res.json()) as { user: MeUser };
       setMe(data.user);
       setDisplayName(data.user.displayName ?? "");
+      window.dispatchEvent(new Event("twiggy:user-updated"));
       setSuccess("Profile saved. Genie will use these diet, allergen, city and budget rules from now on.");
     } catch {
       setError("Could not save your profile. Please check your connection and try again.");

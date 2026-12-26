@@ -20,6 +20,8 @@ No LLM key is required to start: Genie defaults to Kilo Gateway's anonymous free
 
 Local Postgres is published on host port **15432** (5432 left free in case a local Postgres service already uses it). Test login (created by the seed): `demo@twiggy.local` / `DemoPass123!` — veg, peanut allergy, Bengaluru, ₹500 budget.
 
+**Live app:** https://twiggy-genie-da1q.onrender.com (Render free Docker web service + Neon Postgres). The free instance sleeps after ~15 minutes idle, so the first request can take ~45–55 seconds to wake.
+
 Genie LLM provider defaults to **Kilo Gateway free models** (`AI_PROVIDER=compatible`, `OPENAI_COMPATIBLE_MODEL=kilo-auto/free`, base `https://ai-gateway.kilo.ai/api/v1`) — anonymous free tier works without a key (rate-limited per IP/hour); set `KILO_API_KEY` for authenticated quota. OpenCode Zen paid/Go models remain env-selectable (`AI_PROVIDER=zen`); a local **Ollama** model (`llama3.1:8b`) is the automatic failsafe when a primary provider call fails. Note: Zen *free* models are blocked for non-OpenCode clients even with a key (verified 429), which is why Kilo is the default.
 
 ## What was built
@@ -67,14 +69,15 @@ npm run eval                # 40 supplied intents via Genie; needs a configured 
 
 ## Verification status (honest)
 
-- Unit tests: **59 passed** (`src/lib/core/core.test.ts` 38 + `src/lib/core/entity-finder.test.ts` 21).
-- Service verification: **23/23 passed** against the real local Postgres + full dataset.
+- Unit tests: **72 passed** across 3 files (`core.test.ts` 38, `entity-finder.test.ts` 21, `consent.test.ts` 13 — incl. context-aware consent classifier edge cases and deterministic order-summary formatting).
+- Service verification: **23/23 passed** against the real Postgres + full dataset.
 - MCP-over-HTTP verification: **10/10 passed** (8 tools listed, staged place, unauthenticated rejected).
 - REST verification: **16/16 passed** (login, search, cart, preview→consent→place, orders, eval-token).
-- Production build: **passes** (`npm run build`, 22 routes).
-- **Genie chat verified live (Kilo):** preview in turn 1 → explicit yes → placed order, peanut-free, grand total within cap (`scripts/verify-chat.ts`).
+- Production build: **passes** (`npm run build`); Next.js + custom server runs in the Docker image.
+- **Live deployment verified (https://twiggy-genie-da1q.onrender.com):** auth/signup allergens/displayName persistence, diet/allergen/closed-restaurant guardrails, preview → consent → place (incl. >₹2,000 two-stage for both buttons and typed yes), stale-preview and cross-user 404 rejection, cancel + simulated tracking, and typed “ok … sandwich?” with a forged client confirm flag not placing a pending order. UI browser pass covered the full chat flow, collapsed tool steps, Markdown rendering, per-tab chat history, Confirm buttons, orders cancel, profile rename and signup allergens.
+- **Genie chat verified live (Kilo):** preview in turn 1 → explicit yes → placed order, peanut-free, grand total within cap (`scripts/verify-chat.ts`, `scripts/verify-context-consent.ts`). Placed-order replies are deterministic summaries built from the order record.
 - **Intent evals (40, authenticated Kilo): 28/40 passed (70%), 0 constraint violations**, avg 5.05 tool calls/intent, avg latency 36.0s, cost $0 (`scripts/eval-results.json`). Failures were mostly Kilo quota exhaustion from intent #33 onward (empty/error responses, scored as failures) plus a few model-loop misses. A first anonymous run scored 22/40 before the anonymous cap; after fixes a targeted rerun of the 12 failed intents passed 10/12 (#20/#34 verified impossible in the dataset: no Desserts-cuisine restaurant exists in Mumbai/Hyderabad and zero veg/tree-nut-free dishes ≤₹109 (≤₹150 grand total) exist in either city — the agent correctly refused to substitute). Latest per-intent results across runs: 38/40; the single full authenticated run remains 28/40. Re-run `npm run eval` after quota reset to refresh.
-- **Not yet deployed.** Deployment needs your go-ahead (host + DB provisioning); see `docs/PLAN.md`.
+- **Deployed:** live on Render + Neon at https://twiggy-genie-da1q.onrender.com. Free-tier cold starts and free-model latency (seconds to a few minutes under load) are the main operational limits; no uptime ping or background worker is configured.
 
 ## AI usage log
 

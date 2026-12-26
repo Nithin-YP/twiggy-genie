@@ -25,7 +25,7 @@ export default function Nav() {
 
   useEffect(() => {
     let cancelled = false;
-    (async () => {
+    async function loadMe() {
       try {
         const res = await fetch("/api/auth/me", { credentials: "include" });
         if (!cancelled) {
@@ -41,9 +41,15 @@ export default function Nav() {
       } finally {
         if (!cancelled) setChecking(false);
       }
-    })();
+    }
+    void loadMe();
+    const onUserUpdated = () => {
+      void loadMe();
+    };
+    window.addEventListener("twiggy:user-updated", onUserUpdated);
     return () => {
       cancelled = true;
+      window.removeEventListener("twiggy:user-updated", onUserUpdated);
     };
   }, [pathname]);
 
