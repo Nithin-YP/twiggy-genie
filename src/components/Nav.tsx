@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import Logo from "@/components/Logo";
+import ThemeToggle from "@/components/ThemeToggle";
 import { Icon } from "@/components/Icons";
 import { canAccessAdmin } from "@/lib/rbac";
 import { initials } from "@/lib/ui/format";
@@ -124,9 +125,10 @@ export default function Nav() {
           })}
         </nav>
         <div className="nav-actions">
+          <ThemeToggle />
           {signedIn ? (
             <>
-              <Link href="/profile" className="nav-user" title="Your profile">
+              <Link href="/profile" className="nav-user" title="Your profile" aria-label={`Your profile (${displayName})`}>
                 <span className="avatar" aria-hidden="true">
                   {initials(user?.displayName, user?.email)}
                 </span>
@@ -182,6 +184,10 @@ export default function Nav() {
               );
             })}
           </nav>
+          <div className="mobile-theme-row">
+            <span>Appearance</span>
+            <ThemeToggle showLabel />
+          </div>
           <div className="mobile-auth">
             {signedIn ? (
               <>

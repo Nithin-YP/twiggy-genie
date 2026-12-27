@@ -4,7 +4,7 @@ export type IconName =
   | "search" | "star" | "clock" | "bag" | "shield" | "leaf" | "arrow-right" | "chevron-right"
   | "plus" | "minus" | "check" | "x" | "menu" | "spark" | "pin" | "wallet" | "alert"
   | "chat" | "logout" | "trash" | "user" | "compass" | "receipt" | "grid" | "lock"
-  | "info" | "flame" | "edit" | "filter" | "eye" | "eye-off";
+  | "info" | "flame" | "edit" | "filter" | "eye" | "eye-off" | "sun" | "moon";
 
 const PATHS: Record<IconName, ReactNode> = {
   search: <><circle cx="11" cy="11" r="7" /><path d="M20 20l-3.2-3.2" /></>,
@@ -38,6 +38,8 @@ const PATHS: Record<IconName, ReactNode> = {
   filter: <><path d="M4 6h16" /><path d="M7 12h10" /><path d="M10 18h4" /></>,
   eye: <><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z" /><circle cx="12" cy="12" r="3" /></>,
   "eye-off": <><path d="M4 4l16 16" /><path d="M9.9 5.8A9.6 9.6 0 0 1 12 5.5c6 0 9.5 6.5 9.5 6.5a16 16 0 0 1-3.1 4" /><path d="M6.1 7.7A16.4 16.4 0 0 0 2.5 12S6 18.5 12 18.5c1.4 0 2.6-.3 3.7-.7" /></>,
+  moon: <path d="M20 14.5A8 8 0 0 1 9.5 4a8.2 8.2 0 1 0 10.5 10.5z" />,
+  sun: <><circle cx="12" cy="12" r="4" /><path d="M12 2.5v2.2" /><path d="M12 19.3v2.2" /><path d="M2.5 12h2.2" /><path d="M19.3 12h2.2" /><path d="M5.3 5.3l1.6 1.6" /><path d="M17.1 17.1l1.6 1.6" /><path d="M18.7 5.3l-1.6 1.6" /><path d="M6.9 17.1l-1.6 1.6" /></>,
 };
 
 export function Icon({

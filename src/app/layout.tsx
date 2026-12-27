@@ -16,12 +16,22 @@ export const metadata: Metadata = {
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
-  themeColor: "#FAF6EF",
+  themeColor: [
+    { media: "(prefers-color-scheme: light)", color: "#FAF5EC" },
+    { media: "(prefers-color-scheme: dark)", color: "#17120F" },
+  ],
 };
+
+// Runs before first paint so a saved (or system) dark preference never flashes light.
+const THEME_INIT_SCRIPT =
+  '(function(){var s=null;try{s=localStorage.getItem("twiggy-theme");}catch(e){}var d=(s==="dark"||s==="light")?s==="dark":window.matchMedia("(prefers-color-scheme: dark)").matches;document.documentElement.dataset.theme=d?"dark":"light";})();';
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
-    <html lang="en">
+    <html lang="en" suppressHydrationWarning>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
+      </head>
       <body>
         <a href="#main" className="skip-link">
           Skip to content
