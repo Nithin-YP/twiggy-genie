@@ -7,7 +7,7 @@ import RestaurantCard, { type RestaurantCardData } from "@/components/Restaurant
 import { Icon } from "@/components/Icons";
 import { ROLE_LABELS, canAccessAdmin, normalizeRole } from "@/lib/rbac";
 import { allergenLabel, dietLabel, formatDateTime, initials, inr } from "@/lib/ui/format";
-import { isActiveOrderStatus, orderStatusClass, orderStatusLabel } from "@/lib/ui/orders";
+import { isActiveOrderStatus, orderProgressView, orderStatusClass, orderStatusLabel } from "@/lib/ui/orders";
 
 interface ProfileData {
   city: string;
@@ -169,6 +169,7 @@ export default function DashboardPage() {
   const firstName = displayName.split(/\s+/)[0];
   const activeOrders = orders.filter((o) => isActiveOrderStatus(o.status));
   const activeOrder = activeOrders[0] ?? null;
+  const progActive = activeOrder ? orderProgressView(activeOrder.status, activeOrder.progress) : null;
   const recentOrders = orders.slice(0, 3);
   const cartCount = cart ? cart.items.reduce((sum, i) => sum + i.qty, 0) : 0;
   const p = me.profile;
@@ -268,12 +269,12 @@ export default function DashboardPage() {
                 <div
                   className="progress-track"
                   role="progressbar"
-                  aria-valuenow={Math.round(activeOrder.progress)}
+                  aria-valuenow={progActive ? progActive.percent : 0}
                   aria-valuemin={0}
                   aria-valuemax={100}
-                  aria-label={"Delivery progress " + Math.round(activeOrder.progress) + " percent"}
+                  aria-label={"Delivery progress " + (progActive ? progActive.percent : 0) + " percent"}
                 >
-                  <div className="progress-bar" style={{ width: Math.round(activeOrder.progress) + "%" }} />
+                  <div className="progress-bar" style={{ width: (progActive ? progActive.percent : 0) + "%" }} />
                 </div>
                 <div className="dash-order-bottom">
                   <span>

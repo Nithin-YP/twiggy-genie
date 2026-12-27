@@ -7,13 +7,28 @@ import { hasPermission, type Permission } from "@/lib/rbac";
 
 export const AUTH_COOKIE = "twiggy_token";
 
-export async function getRequestUser(request: Request): Promise<UserDTO> {
+export type AuthVia = "bearer" | "cookie";
+
+export async function getRequestAuth(request: Request): Promise<{ user: UserDTO; via: AuthVia }> {
   const bearer = parseBearerToken(request.headers.get("authorization"));
-  if (bearer) return authenticateToken(bearer);
+  if (bearer) return { user: await authenticateToken(bearer), via: "bearer" };
   const store = await cookies();
   const token = store.get(AUTH_COOKIE)?.value;
-  if (token) return authenticateToken(token);
+  if (token) return { user: await authenticateToken(token), via: "cookie" };
   throw unauthorized();
+}
+
+export async function getRequestUser(request: Request): Promise<UserDTO> {
+  return (await getRequestAuth(request)).user;
+}
+
+/**
+ * P2: web cookie-session and Genie requests are blocked from ordering across
+ * cities; documented REST bearer (eval/automation) calls keep working, and MCP
+ * uses "warn" so its responses carry cityWarning.
+ */
+export function cityPolicyFor(via: AuthVia): "block" | "off" {
+  return via === "cookie" ? "block" : "off";
 }
 
 export function requirePermission(user: UserDTO, permission: Permission): void {

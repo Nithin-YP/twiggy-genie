@@ -14,10 +14,9 @@ const DIETS = [
 ] as const;
 const ALLERGENS = ["dairy", "gluten", "soy", "peanut", "tree_nut", "egg", "shellfish"] as const;
 
+// P9: only the customer demo is listed; staff accounts are not exposed on the login page.
 const DEMO_ACCOUNTS = [
   { label: "Customer", email: "demo@twiggy.local", password: "DemoPass123!", note: "Veg · avoids peanut" },
-  { label: "Support", email: "support@twiggy.local", password: "SupportPass123!", note: "Read-only operations" },
-  { label: "Admin", email: "admin@twiggy.local", password: "AdminPass123!", note: "Roles + order cancels" },
 ] as const;
 
 function safeNext(raw: string | null): string {
@@ -47,11 +46,13 @@ export default function LoginPage() {
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [displayName, setDisplayName] = useState("");
+  const [addressText, setAddressText] = useState("");
   const [city, setCity] = useState<string>("Bengaluru");
   const [diet, setDiet] = useState<string>("veg");
   const [allergens, setAllergens] = useState<string[]>([]);
   const [budget, setBudget] = useState<string>("500");
   const [error, setError] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [checking, setChecking] = useState(true);
 
@@ -84,15 +85,41 @@ export default function LoginPage() {
     setPassword(account.password);
     setShowPassword(false);
     setError(null);
+    setFieldErrors({});
+  }
+
+  function clearFieldError(name: string) {
+    setFieldErrors((prev) => {
+      if (!(name in prev)) return prev;
+      const next = { ...prev };
+      delete next[name];
+      return next;
+    });
   }
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     setError(null);
+    const errors: Record<string, string> = {};
+    const emailTrim = email.trim();
+    if (!emailTrim) errors.email = "Enter your email address.";
+    else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailTrim)) errors.email = "Enter a valid email address, like you@example.com.";
+    if (!password) errors.password = "Enter your password.";
+    else if (mode === "signup" && password.length < 8) errors.password = "Use at least 8 characters.";
+    const budgetNum = budget.trim() === "" ? null : Number(budget);
+    if (mode === "signup" && budgetNum !== null && (!Number.isFinite(budgetNum) || budgetNum < 0)) {
+      errors.budget = "Enter a budget of ₹0 or more, or leave it empty.";
+    }
+    if (Object.keys(errors).length > 0) {
+      setFieldErrors(errors);
+      const first = ["email", "password", "budget"].find((id) => errors[id]);
+      if (first) window.requestAnimationFrame(() => document.getElementById(first)?.focus());
+      return;
+    }
+    setFieldErrors({});
     setBusy(true);
     try {
       if (mode === "signup") {
-        const budgetNum = budget.trim() === "" ? null : Number(budget);
         const res = await fetch("/api/auth/signup", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -106,6 +133,7 @@ export default function LoginPage() {
               diet,
               allergens,
               budget: budgetNum !== null && Number.isFinite(budgetNum) ? budgetNum : null,
+              addressText: addressText.trim() || null,
             },
           }),
         });
@@ -200,6 +228,7 @@ export default function LoginPage() {
                 onClick={() => {
                   setMode("login");
                   setError(null);
+                  setFieldErrors({});
                 }}
               >
                 Log in
@@ -212,6 +241,7 @@ export default function LoginPage() {
                 onClick={() => {
                   setMode("signup");
                   setError(null);
+                  setFieldErrors({});
                 }}
               >
                 Sign up
@@ -253,10 +283,20 @@ export default function LoginPage() {
                   type="email"
                   required
                   value={email}
-                  onChange={(e) => setEmail(e.target.value)}
+                  onChange={(e) => {
+                    setEmail(e.target.value);
+                    clearFieldError("email");
+                  }}
                   placeholder="you@example.com"
                   autoComplete="email"
+                  aria-invalid={fieldErrors.email ? true : undefined}
+                  aria-describedby={fieldErrors.email ? "email-error" : undefined}
                 />
+                {fieldErrors.email ? (
+                  <p className="field-error" id="email-error" role="alert">
+                    {fieldErrors.email}
+                  </p>
+                ) : null}
               </div>
 
               <div className="form-group">
@@ -270,9 +310,14 @@ export default function LoginPage() {
                     type={showPassword ? "text" : "password"}
                     required
                     value={password}
-                    onChange={(e) => setPassword(e.target.value)}
+                    onChange={(e) => {
+                      setPassword(e.target.value);
+                      clearFieldError("password");
+                    }}
                     placeholder={mode === "signup" ? "At least 8 characters" : "Your password"}
                     autoComplete={mode === "signup" ? "new-password" : "current-password"}
+                    aria-invalid={fieldErrors.password ? true : undefined}
+                    aria-describedby={fieldErrors.password ? "password-error" : undefined}
                   />
                   <button
                     type="button"
@@ -284,7 +329,28 @@ export default function LoginPage() {
                     <Icon name={showPassword ? "eye-off" : "eye"} size={18} />
                   </button>
                 </div>
+                {fieldErrors.password ? (
+                  <p className="field-error" id="password-error" role="alert">
+                    {fieldErrors.password}
+                  </p>
+                ) : null}
               </div>
+
+              {mode === "signup" ? (
+                <div className="form-group">
+                  <label className="label" htmlFor="addressText">
+                    Delivery address (optional)
+                  </label>
+                  <input
+                    id="addressText"
+                    className="input"
+                    type="text"
+                    value={addressText}
+                    onChange={(e) => setAddressText(e.target.value)}
+                    placeholder="e.g. 12, MG Road, Bengaluru"
+                  />
+                </div>
+              ) : null}
 
               {mode === "signup" ? (
                 <>
@@ -351,8 +417,18 @@ export default function LoginPage() {
                       min={0}
                       step={1}
                       value={budget}
-                      onChange={(e) => setBudget(e.target.value)}
+                      onChange={(e) => {
+                        setBudget(e.target.value);
+                        clearFieldError("budget");
+                      }}
+                      aria-invalid={fieldErrors.budget ? true : undefined}
+                      aria-describedby={fieldErrors.budget ? "budget-error" : undefined}
                     />
+                    {fieldErrors.budget ? (
+                      <p className="field-error" id="budget-error" role="alert">
+                        {fieldErrors.budget}
+                      </p>
+                    ) : null}
                     <div className="hint">
                       Genie warns you when a preview total goes over this budget. You can change everything later in
                       Profile.
@@ -393,14 +469,14 @@ export default function LoginPage() {
               {mode === "login" ? (
                 <>
                   New to Twiggy Genie?{" "}
-                  <button type="button" onClick={() => { setMode("signup"); setError(null); }}>
+                  <button type="button" onClick={() => { setMode("signup"); setError(null); setFieldErrors({}); }}>
                     Create an account
                   </button>
                 </>
               ) : (
                 <>
                   Already have an account?{" "}
-                  <button type="button" onClick={() => { setMode("login"); setError(null); }}>
+                  <button type="button" onClick={() => { setMode("login"); setError(null); setFieldErrors({}); }}>
                     Log in
                   </button>
                 </>

@@ -1,13 +1,11 @@
 import {
   AIMessage,
   HumanMessage,
-  isAIMessage,
-  isToolMessage,
   type BaseMessage,
 } from "@langchain/core/messages";
 import { getChatModel } from "@/lib/ai/provider";
 import { createGenieGraph, type GenieGraph } from "@/lib/ai/graph/graph";
-import { messageText } from "@/lib/ai/graph/nodes";
+import type { GenieCounters } from "@/lib/ai/graph/nodes";
 import type { UserDTO } from "@/lib/core/users";
 import { AppError } from "@/lib/errors";
 
@@ -17,6 +15,38 @@ export interface ChatMessageInput {
   id?: string;
   role: "user" | "assistant" | "system";
   content: string;
+}
+
+/** Single-consumer async event queue powering the NDJSON response stream. */
+function createEventQueue<T>() {
+  const items: T[] = [];
+  let wake: (() => void) | null = null;
+  let closed = false;
+  const notify = () => {
+    if (wake) {
+      const w = wake;
+      wake = null;
+      w();
+    }
+  };
+  return {
+    push(item: T) {
+      if (closed) return;
+      items.push(item);
+      notify();
+    },
+    close() {
+      closed = true;
+      notify();
+    },
+    async *iterate(): AsyncGenerator<T> {
+      for (;;) {
+        while (items.length > 0) yield items.shift() as T;
+        if (closed) return;
+        await new Promise<void>((resolve) => { wake = resolve; });
+      }
+    },
+  };
 }
 
 function ndjsonStream(events: AsyncIterable<Record<string, unknown>>): Response {
@@ -34,52 +64,13 @@ function ndjsonStream(events: AsyncIterable<Record<string, unknown>>): Response 
       controller.close();
     },
   });
-  return new Response(stream, { headers: { "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-cache" } });
-}
-
-function parseToolResult(raw: string): unknown {
-  try {
-    const parsed = JSON.parse(raw) as unknown;
-    return typeof parsed === "string" ? parsed.slice(0, 600) : parsed;
-  } catch {
-    return raw.slice(0, 600);
-  }
-}
-
-async function* eventsFromGraph(
-  graph: GenieGraph,
-  initialState: Parameters<GenieGraph["stream"]>[0]
-): AsyncGenerator<Record<string, unknown>> {
-  let lastUsage: unknown = null;
-  let placedEmitted = false;
-  const stream = await graph.stream(initialState, { streamMode: "updates", recursionLimit: 30 });
-  for await (const chunk of stream) {
-    const updates = chunk as unknown as Record<string, Record<string, unknown> | null>;
-    for (const [nodeName, update] of Object.entries(updates)) {
-      if (!update || typeof update !== "object") continue;
-      if (nodeName === "consentGate" && update.placedOrder && !placedEmitted) {
-        placedEmitted = true;
-        yield { type: "order-placed", order: update.placedOrder };
-      }
-      const msgs = (Array.isArray(update.messages) ? update.messages : []) as BaseMessage[];
-      for (const msg of msgs) {
-        if (isAIMessage(msg)) {
-          if (msg.usage_metadata) lastUsage = msg.usage_metadata;
-          for (const tc of msg.tool_calls ?? []) {
-            yield { type: "tool-call", toolName: tc.name, args: tc.args };
-          }
-          const text = messageText(msg);
-          // Suppress pre-tool narration: messages that call tools often repeat
-          // themselves in the final answer, which duplicated text in the UI.
-          if (text && !(msg.tool_calls && msg.tool_calls.length > 0)) yield { type: "text", text };
-        } else if (isToolMessage(msg)) {
-          const toolName = (msg as unknown as { name?: string }).name ?? "tool";
-          yield { type: "tool-result", toolName, result: parseToolResult(messageText(msg)) };
-        }
-      }
-    }
-  }
-  yield { type: "finish", usage: lastUsage ?? null };
+  return new Response(stream, {
+    headers: {
+      "Content-Type": "application/x-ndjson; charset=utf-8",
+      "Cache-Control": "no-cache, no-transform",
+      "X-Accel-Buffering": "no",
+    },
+  });
 }
 
 export async function runGenieTurn(input: {
@@ -88,12 +79,17 @@ export async function runGenieTurn(input: {
 }): Promise<Response> {
   const user = input.user;
   const profile = user.profile;
+  const startedAt = Date.now();
   // Eager provider validation (as before): configuration errors such as
   // AI_PROVIDER=zen without a key throw AppError 503 here, before any
   // streaming or consent work, so the route can answer with jsonError.
   getChatModel();
 
-  const graph = createGenieGraph({ user });
+  const queue = createEventQueue<Record<string, unknown>>();
+  const emit = (event: Record<string, unknown>) => queue.push(event);
+  const counters: GenieCounters = { modelCalls: 0, toolCalls: 0 };
+  const graph: GenieGraph = createGenieGraph({ user, emit, counters });
+
   const history: BaseMessage[] = input.messages
     .filter((m) => m.role !== "system")
     .map((m) =>
@@ -110,5 +106,34 @@ export async function runGenieTurn(input: {
     finalText: "",
   };
 
-  return ndjsonStream(eventsFromGraph(graph, initialState));
+  // P4: a readable step is emitted immediately (before the model even starts),
+  // so the UI never sits on an anonymous spinner for the whole wait.
+  emit({ type: "step", id: "start", label: "Understanding your request" });
+
+  void (async () => {
+    let usage: unknown = null;
+    try {
+      const finalState = (await graph.invoke(initialState, { recursionLimit: 30 })) as {
+        messages?: BaseMessage[];
+      };
+      for (const msg of finalState.messages ?? []) {
+        const maybeUsage = (msg as unknown as { usage_metadata?: unknown }).usage_metadata;
+        if (maybeUsage) usage = maybeUsage;
+      }
+    } catch (e) {
+      const err = e instanceof AppError
+        ? { error: e.code, message: e.message }
+        : { error: "INTERNAL_ERROR", message: "Genie failed" };
+      emit({ type: "error", ...err });
+    } finally {
+      const elapsedMs = Date.now() - startedAt;
+      const summary = { elapsedMs, modelCalls: counters.modelCalls, toolCalls: counters.toolCalls, userId: user.id };
+      // Lightweight structured timing log (no message content, no secrets).
+      console.log("[genie] turn " + JSON.stringify(summary));
+      emit({ type: "finish", usage, elapsedMs, modelCalls: counters.modelCalls, toolCalls: counters.toolCalls });
+      queue.close();
+    }
+  })();
+
+  return ndjsonStream(queue.iterate());
 }

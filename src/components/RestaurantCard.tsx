@@ -41,12 +41,11 @@ export default function RestaurantCard({ restaurant }: { restaurant: RestaurantC
         <p className="rest-desc">{r.description}</p>
         <div className="rest-meta-row">
           <span>
-            <Icon name="clock" size={15} /> {r.etaMinutes} min
+            <Icon name="clock" size={15} /> from {r.etaMinutes} min
           </span>
           <span>
             <Icon name="wallet" size={15} /> From {r.minDishPrice !== null ? inr(r.minDishPrice) : "—"}
           </span>
-          {r.openHours ? <span className="rest-hours">{r.openHours}</span> : null}
         </div>
       </div>
     </Link>

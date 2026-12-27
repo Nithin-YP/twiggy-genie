@@ -59,3 +59,28 @@ export function etaMinutesForDish(dish: DishLike, restaurant: RestaurantLike, pr
 export function etaMinutesForRestaurant(prepMinutes: number, restaurant: RestaurantLike, profile: ProfileLike): number {
   return prepMinutes + restaurantTravelMinutes(restaurant, profile);
 }
+
+/** S11: a restaurant's displayed ETA is the fastest dish on its menu. */
+export function fastestDishEtaMinutes(
+  dishes: Array<Pick<DishLike, "prepMinutes">>,
+  restaurant: RestaurantLike,
+  profile: ProfileLike,
+): number {
+  const travel = restaurantTravelMinutes(restaurant, profile);
+  if (dishes.length === 0) return travel;
+  return Math.min(...dishes.map((d) => d.prepMinutes + travel));
+}
+
+/** P2: simple city delivery rule shared by cart, preview, checkout and UI. */
+export function normalizeCityName(city: string | null | undefined): string {
+  return String(city ?? "").trim().toLowerCase();
+}
+
+export function isCrossCity(
+  profileCity: string | null | undefined,
+  restaurantCity: string | null | undefined,
+): boolean {
+  const a = normalizeCityName(profileCity);
+  const b = normalizeCityName(restaurantCity);
+  return Boolean(a && b && a !== b);
+}

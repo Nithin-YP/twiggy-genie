@@ -30,3 +30,26 @@ export function orderStatusClass(status: string): string {
 export function canCancelOrder(status: string): boolean {
   return status === "PLACED" || status === "ACCEPTED" || status === "PREPARING";
 }
+
+/**
+ * P8: derive the progressbar percent (0-100) and aria-valuenow from the order
+ * status plus the 0-1 progress fraction returned by the API.
+ */
+export interface OrderProgressView {
+  percent: number;
+  ariaNow: number;
+  delivered: boolean;
+  cancelled: boolean;
+}
+
+export function orderProgressView(status: string, progress: number | undefined | null): OrderProgressView {
+  if (status === "CANCELLED") {
+    return { percent: 0, ariaNow: 0, delivered: false, cancelled: true };
+  }
+  if (status === "DELIVERED") {
+    return { percent: 100, ariaNow: 100, delivered: true, cancelled: false };
+  }
+  const frac = typeof progress === "number" && Number.isFinite(progress) ? Math.max(0, Math.min(1, progress)) : 0;
+  const percent = Math.max(0, Math.min(100, Math.round(frac * 100)));
+  return { percent, ariaNow: percent, delivered: false, cancelled: false };
+}

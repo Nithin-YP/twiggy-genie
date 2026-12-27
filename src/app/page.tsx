@@ -190,7 +190,7 @@ const RULES = [
   {
     icon: "wallet" as const,
     title: "Budget overruns are flagged",
-    body: "If a preview total goes over the budget saved in your profile, Genie shows a clear warning before you confirm.",
+    body: "Your profile budget is a warning, not a block: the cart and preview show a clear over-budget notice before you confirm. An explicit limit you state in chat, like \"under ₹300\", is treated as a hard cap for that search.",
   },
   {
     icon: "shield" as const,
@@ -238,8 +238,12 @@ const FAQS = [
     a: "Any order above ₹2,000 requires a second explicit confirmation. The first confirmation records your intent; the second actually places the order. The same rule applies in chat and over MCP.",
   },
   {
+    q: "Is my profile budget a hard limit?",
+    a: "No. Your saved budget is a warning: the cart and order preview show a clear over-budget notice, but you can still confirm. When you ask Genie for something \"under ₹300\" in chat, that explicit amount is treated as a hard cap for that search.",
+  },
+  {
     q: "Can I try the operations dashboard?",
-    a: "Yes. Sign in with the seeded admin or support accounts listed on the login page and in the README. Support can view the operations console; admins can also change roles and cancel active orders. Every permission is checked on the server.",
+    a: "Staff accounts are issued privately to judges and are not listed on the public login page or in the repository. Support can view the read-only operations console; admins can also change roles and cancel active orders. Every permission is checked on the server.",
   },
   {
     q: "What happens to my chat history?",
@@ -438,7 +442,8 @@ export default async function HomePage() {
                   One top-rated dish from every cuisine
                 </h2>
                 <p className="section-sub">
-                  Pulled live from the menu. Each dish is shown with its price, veg mark and source restaurant.
+                  Pulled live from the menu. Each dish is shown with its price, veg mark and source restaurant. Food
+                  photos are representative stock images, not photos of the exact dish.
                 </p>
               </div>
               <Link href="/login?mode=signup" className="section-link">

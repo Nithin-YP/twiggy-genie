@@ -1,7 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { getMenu, searchRestaurants } from "@/lib/core/catalog";
-import { addToCart, getCartView } from "@/lib/core/cart";
+import { addToCart, cityWarningFor, getCartView } from "@/lib/core/cart";
 import {
   cancelOrder,
   getOrder,
@@ -111,11 +111,16 @@ export function createTwiggyMcpServer(user: UserDTO): McpServer {
     { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     async (args) =>
       runTool(() =>
-        addToCart(userId, profile, {
-          dishId: args.dishId,
-          qty: args.qty,
-          idempotencyKey: args.idempotencyKey,
-        })
+        addToCart(
+          userId,
+          profile,
+          {
+            dishId: args.dishId,
+            qty: args.qty,
+            idempotencyKey: args.idempotencyKey,
+          },
+          { cityPolicy: "warn" }
+        )
       )
   );
 
@@ -132,7 +137,7 @@ export function createTwiggyMcpServer(user: UserDTO): McpServer {
     "Preview the current cart and create an order confirmation (confirmationId, stage1Code, totals and expiry). Surface the total to the user and obtain explicit yes before place_order. Preview alone is not consent: previewing does not place the order and does not authorise placing it; a separate place_order call with explicitYes, confirmedTotal and stage1Code is required.",
     {},
     { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-    async () => runTool(() => previewOrder(userId, profile))
+    async () => runTool(() => previewOrder(userId, profile, { cityPolicy: "warn" }))
   );
 
   server.tool(
@@ -151,7 +156,10 @@ export function createTwiggyMcpServer(user: UserDTO): McpServer {
       runTool(async () => {
         const proof = parsePlaceProofJson(args);
         proof.actorType = user.isEval ? "automated-client" : "mcp-client";
-        return placeOrder(userId, profile, args.confirmationId, proof);
+        const order = await placeOrder(userId, profile, args.confirmationId, proof, { cityPolicy: "warn" });
+        // P2: MCP never hard-blocks cross-city orders, but always warns clearly.
+        const warning = cityWarningFor(profile, order.city);
+        return warning ? { ...order, cityWarning: warning } : order;
       })
   );
 

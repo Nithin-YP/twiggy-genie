@@ -63,6 +63,10 @@ export default function ProfilePage() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  const [mcpToken, setMcpToken] = useState<string | null>(null);
+  const [mcpBusy, setMcpBusy] = useState(false);
+  const [mcpStatus, setMcpStatus] = useState<string | null>(null);
+  const [mcpError, setMcpError] = useState<string | null>(null);
 
   function applyUserToForm(user: MeUser) {
     setMe(user);
@@ -141,6 +145,40 @@ export default function ProfilePage() {
       setError("Could not save your profile. Please check your connection and try again.");
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function copyMcpToken() {
+    if (mcpBusy) return;
+    setMcpBusy(true);
+    setMcpError(null);
+    setMcpStatus(null);
+    try {
+      let token = mcpToken;
+      if (!token) {
+        const res = await fetch("/api/profile/mcp-token", { credentials: "include", cache: "no-store" });
+        if (!res.ok) {
+          setMcpError(await errorMessage(res));
+          return;
+        }
+        const data = (await res.json()) as { token?: string };
+        token = data.token ?? null;
+        if (!token) {
+          setMcpError("The server did not return a token. Please try again.");
+          return;
+        }
+        setMcpToken(token);
+      }
+      try {
+        await navigator.clipboard.writeText(token);
+        setMcpStatus("Copied. Treat this token like a password — it can order as you for 7 days.");
+      } catch {
+        setMcpStatus("Token ready below — select it and copy manually.");
+      }
+    } catch {
+      setMcpError("Could not create an MCP token. Please check your connection and try again.");
+    } finally {
+      setMcpBusy(false);
     }
   }
 
@@ -400,6 +438,62 @@ export default function ProfilePage() {
             </div>
           </form>
         </div>
+
+        <section className="card mt-24 mcp-connect-card" aria-labelledby="mcp-connect-title">
+          <div className="row-between">
+            <div>
+              <span className="eyebrow">For AI assistants</span>
+              <h2 id="mcp-connect-title">Connect MCP Inspector</h2>
+              <p className="hint" style={{ maxWidth: 620 }}>
+                Your account can use the same eight guarded ordering tools from any MCP client. The token acts as
+                your account for 7 days.
+              </p>
+            </div>
+            <button type="button" className="btn btn-primary btn-sm" onClick={() => void copyMcpToken()} disabled={mcpBusy}>
+              {mcpBusy ? "Creating token…" : mcpStatus?.startsWith("Copied") ? "Copied — copy again" : "Copy my MCP token"}
+            </button>
+          </div>
+          {mcpError ? (
+            <div className="banner banner-error mt-16" role="alert">
+              {mcpError}
+            </div>
+          ) : null}
+          {mcpStatus ? (
+            <div className="banner banner-info mt-16" role="status">
+              {mcpStatus}
+            </div>
+          ) : null}
+          {mcpToken ? (
+            <div className="form-group mt-16">
+              <label className="label" htmlFor="mcp-token-value">
+                Your MCP bearer token (valid 7 days)
+              </label>
+              <input
+                id="mcp-token-value"
+                className="input"
+                readOnly
+                value={mcpToken}
+                onFocus={(e) => e.currentTarget.select()}
+              />
+            </div>
+          ) : null}
+          <ol className="mcp-steps">
+            <li>
+              Click <strong>Copy my MCP token</strong> above.
+            </li>
+            <li>
+              Run <code>npx @modelcontextprotocol/inspector</code> and choose transport <strong>Streamable HTTP</strong>.
+            </li>
+            <li>
+              Set the URL to <code>{(typeof window !== "undefined" ? window.location.origin : "") + "/mcp"}</code> and add
+              the header <code>Authorization: Bearer &lt;your token&gt;</code>.
+            </li>
+            <li>
+              Connect, then try <code>search_restaurants</code>, <code>get_menu</code> or <code>preview_order</code>.
+              Ordering rules (diet, allergens, closed kitchens, city warnings, confirmations) still apply.
+            </li>
+          </ol>
+        </section>
       </div>
     </main>
   );

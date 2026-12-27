@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent, ReactNode } from "react";
 import Link from "next/link";
+import { isActiveOrderStatus, orderStatusLabel } from "@/lib/ui/orders";
 
 interface ChatMsg {
   id: string;
@@ -12,9 +13,9 @@ interface ChatMsg {
 
 interface TraceEntry {
   id: string;
-  kind: "tool-call" | "tool-result";
-  toolName: string;
-  body: string;
+  label: string;
+  summary?: string;
+  raw?: unknown;
 }
 
 interface CartItem {
@@ -25,6 +26,7 @@ interface CartItem {
   lineTotal: number;
   vegType: string;
   allergens: string[];
+  spiceLevel?: number;
 }
 
 interface Cart {
@@ -38,6 +40,10 @@ interface Cart {
   deliveryFee: number;
   total: number;
   etaMinutes: number | null;
+  addressText?: string | null;
+  budgetExceeded?: boolean;
+  budgetWarning?: string;
+  cityWarning?: string;
 }
 
 interface PreviewState {
@@ -50,6 +56,8 @@ interface PreviewState {
   requiresSecondConfirm: boolean;
   expiresAt?: string;
   itemCount?: number;
+  addressText?: string | null;
+  cityWarning?: string;
   stage: "previewed" | "awaiting-second";
 }
 
@@ -70,16 +78,38 @@ interface MeUser {
     diet?: string | null;
     budget?: number | null;
     allergens?: string[];
+    addressText?: string | null;
   };
+}
+
+interface OfferPayload {
+  id?: string;
+  dishId?: string;
+  dishName?: string;
+  restaurantId?: string;
+  restaurantName?: string;
+  qty?: number;
+  mode?: string;
+  quotedPrice?: number;
+  quotedTotal?: number;
+  spiceLevel?: number;
+  status?: string;
 }
 
 type ChatStreamEvent =
   | { type: "text"; text: string }
+  | { type: "text-delta"; delta: string }
   | { type: "tool-call"; toolName: string; args: unknown }
   | { type: "tool-result"; toolName: string; result: unknown }
   | { type: "order-placed"; order: PlacedOrder }
-  | { type: "finish"; usage?: unknown }
-  | { type: "error"; error: string; message: string };
+  | { type: "finish"; usage?: unknown; elapsedMs?: number; modelCalls?: number; toolCalls?: number }
+  | { type: "error"; error: string; message: string }
+  | { type: "step"; id: string; label: string }
+  | { type: "step-done"; id: string; summary: string; raw?: unknown }
+  | { type: "step-result"; id: string; summary: string; raw?: unknown }
+  | { type: "cart"; cart: Cart }
+  | { type: "offer"; offer: OfferPayload }
+  | { type: "preview"; preview: PreviewState };
 
 const QUICK_PROMPTS = [
   "Something spicy under 300 that arrives in 30 minutes, no peanuts",
@@ -183,7 +213,7 @@ function toolLabel(name: string): string {
 /** Small safe Markdown subset: **bold**, `code` and "- " bullet lists. */
 function renderInline(text: string, keyPrefix: string): ReactNode[] {
   const nodes: ReactNode[] = [];
-  const pattern = /\*\*([^*]+)\*\*|`([^`]+)`/g;
+  const pattern = /\*\*([^*]+)\*\*|`([^`]+)`|\*([^*\n]+)\*/g;
   let last = 0;
   let match: RegExpExecArray | null;
   let i = 0;
@@ -197,6 +227,8 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
           {match[2]}
         </code>
       );
+    } else if (match[3] !== undefined) {
+      nodes.push(<em key={keyPrefix + "-i" + i}>{match[3]}</em>);
     }
     last = pattern.lastIndex;
     i++;
@@ -256,6 +288,8 @@ function extractPreview(result: unknown): PreviewState | null {
     requiresSecondConfirm: r.requiresSecondConfirm === true,
     expiresAt: typeof r.expiresAt === "string" ? r.expiresAt : undefined,
     itemCount: typeof r.itemCount === "number" ? r.itemCount : undefined,
+    addressText: typeof r.addressText === "string" ? r.addressText : null,
+    cityWarning: typeof r.cityWarning === "string" ? r.cityWarning : undefined,
     stage: "previewed",
   };
 }
@@ -277,6 +311,9 @@ export default function ChatPage() {
   const [cartInfo, setCartInfo] = useState<string | null>(null);
   const [cartBusyDish, setCartBusyDish] = useState<string | null>(null);
   const [preview, setPreview] = useState<PreviewState | null>(null);
+  const [messagePreviews, setMessagePreviews] = useState<Record<string, PreviewState>>({});
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [pendingOffer, setPendingOffer] = useState<OfferPayload | null>(null);
   const [previewBusy, setPreviewBusy] = useState(false);
   const [consentBusy, setConsentBusy] = useState(false);
   const [placeBusy, setPlaceBusy] = useState(false);
@@ -284,10 +321,73 @@ export default function ChatPage() {
   const [confirmWarning, setConfirmWarning] = useState<string | null>(null);
   const [placedOrder, setPlacedOrder] = useState<PlacedOrder | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const lastOrderStatusRef = useRef<{ id: string; status: string } | null>(null);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [messages, traces]);
+  }, [messages, traces, preview]);
+
+  // P5: keep preview expiry state fresh so expired previews disable their buttons.
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 10000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  // S2: poll the placed order and push each new simulated status into the chat.
+  useEffect(() => {
+    if (!placedOrder) return;
+    if (!isActiveOrderStatus(placedOrder.status)) return;
+    const orderId = placedOrder.id;
+    let cancelled = false;
+    async function pollOrder() {
+      try {
+        const res = await fetch("/api/orders/" + encodeURIComponent(orderId), { credentials: "include" });
+        if (!res.ok || cancelled) return;
+        const data = (await res.json()) as { order?: { id?: string; status?: string; etaMinutes?: number } };
+        const nextStatus = data.order?.status;
+        if (!nextStatus || cancelled) return;
+        setPlacedOrder((prev) =>
+          prev && prev.id === orderId && prev.status !== nextStatus ? { ...prev, status: nextStatus } : prev
+        );
+      } catch {
+        // Transient poll error — the next tick retries.
+      }
+    }
+    const first = window.setTimeout(() => void pollOrder(), 1500);
+    const timer = window.setInterval(() => void pollOrder(), 5000);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(first);
+      window.clearInterval(timer);
+    };
+  }, [placedOrder]);
+
+  // S2: announce status changes in the conversation so the change is visible in chat.
+  useEffect(() => {
+    if (!placedOrder) return;
+    const prev = lastOrderStatusRef.current;
+    if (prev && prev.id === placedOrder.id && prev.status !== placedOrder.status) {
+      const updateId = "order-update-" + placedOrder.id + "-" + placedOrder.status;
+      setMessages((msgs) =>
+        msgs.some((m) => m.id === updateId)
+          ? msgs
+          : [
+              ...msgs,
+              {
+                id: updateId,
+                role: "assistant",
+                content:
+                  "Order update — " +
+                  placedOrder.id +
+                  " is now **" +
+                  orderStatusLabel(placedOrder.status) +
+                  "** (simulated tracking).",
+              },
+            ]
+      );
+    }
+    lastOrderStatusRef.current = { id: placedOrder.id, status: placedOrder.status };
+  }, [placedOrder]);
 
   // Dashboard hand-off (?q=...): send the craving once the user and stored history are ready.
   // The query param is stripped afterwards so a refresh does not resend the same prompt.
@@ -365,10 +465,18 @@ export default function ChatPage() {
     }
   }, [messages, me, historyReady]);
 
-  function addTrace(assistantId: string, entry: TraceEntry) {
+  function upsertTrace(assistantId: string, entry: TraceEntry) {
     setTraces((prev) => {
       const existing = prev[assistantId] ?? [];
-      return { ...prev, [assistantId]: [...existing, entry] };
+      const idx = existing.findIndex((t) => t.id === entry.id);
+      if (idx === -1) return { ...prev, [assistantId]: [...existing, entry] };
+      const next = existing.slice();
+      const merged = { ...next[idx] };
+      if (entry.label) merged.label = entry.label;
+      if (entry.summary) merged.summary = entry.summary;
+      if (entry.raw !== undefined) merged.raw = entry.raw;
+      next[idx] = merged;
+      return { ...prev, [assistantId]: next };
     });
   }
 
@@ -384,41 +492,58 @@ export default function ChatPage() {
     // the dedicated confirmation endpoints instead.
     setMessages((prev) => [...prev, userMsg, assistantMsg]);
     setInput("");
+    setPendingOffer(null);
     setBusy(true);
     setStreamingId(assistantId);
     setChatError(null);
     let assistantText = "";
     let sawError = false;
 
+    let sawDelta = false;
+    const applyPreview = (p: PreviewState) => {
+      setPreview(p);
+      setMessagePreviews((prev) => ({ ...prev, [assistantId]: p }));
+    };
     const handleEvent = (ev: ChatStreamEvent) => {
       if (ev.type === "text") {
-        assistantText += ev.text;
-        const snapshot = assistantText;
-        setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, content: snapshot } : m)));
+        // Legacy event: the full final text for this turn (authoritative).
+        assistantText = ev.text;
+        sawDelta = true;
+        setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, content: assistantText } : m)));
+      } else if (ev.type === "text-delta") {
+        assistantText += ev.delta;
+        sawDelta = true;
+        setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, content: assistantText } : m)));
+      } else if (ev.type === "step") {
+        upsertTrace(assistantId, { id: ev.id || uid(), label: ev.label || "Working on it" });
+      } else if (ev.type === "step-done" || ev.type === "step-result") {
+        upsertTrace(assistantId, {
+          id: ev.id || uid(),
+          label: "",
+          summary: ev.summary || "",
+          raw: ev.raw,
+        });
       } else if (ev.type === "tool-call") {
-        addTrace(assistantId, {
-          id: uid(),
-          kind: "tool-call",
-          toolName: ev.toolName || "tool",
-          body: traceBody(ev.args),
-        });
+        // Tool calls are represented by their plain-language step label.
       } else if (ev.type === "tool-result") {
-        addTrace(assistantId, {
-          id: uid(),
-          kind: "tool-result",
-          toolName: ev.toolName || "tool",
-          body: traceBody(ev.result),
-        });
         if (ev.toolName === "preview_order") {
           const p = extractPreview(ev.result);
-          if (p) setPreview(p);
+          if (p) applyPreview(p);
         }
         if (ev.toolName === "add_to_cart" || ev.toolName === "set_cart_qty" || ev.toolName === "view_cart") {
           const maybeCart = ev.result as { items?: CartItem[]; total?: number } | null;
           if (maybeCart && typeof maybeCart === "object" && Array.isArray(maybeCart.items)) {
             setPreview((prev) => (ev.toolName === "view_cart" ? prev : null));
+            if (Array.isArray(maybeCart.items)) setCart(maybeCart as unknown as Cart);
           }
         }
+      } else if (ev.type === "cart") {
+        setCart(ev.cart);
+      } else if (ev.type === "offer") {
+        setPendingOffer(ev.offer);
+      } else if (ev.type === "preview") {
+        const p = extractPreview(ev.preview);
+        if (p) applyPreview(p);
       } else if (ev.type === "order-placed") {
         const o = ev.order as PlacedOrder;
         if (o && typeof o.id === "string") {
@@ -434,12 +559,13 @@ export default function ChatPage() {
           setConfirmError(null);
           void refreshCart();
         }
+      } else if (ev.type === "finish") {
+        // Timing summary only; the turn is already finished in the finally block.
       } else if (ev.type === "error") {
         sawError = true;
         setChatError(ev.message || ev.error || "Genie ran into an error.");
       }
     };
-
     try {
       const res = await fetch("/api/chat", {
         method: "POST",
@@ -507,6 +633,9 @@ export default function ChatPage() {
     if (busy) return;
     setMessages([{ id: "welcome-" + uid(), role: "assistant", content: WELCOME_MESSAGE }]);
     setTraces({});
+    setMessagePreviews({});
+    setPreview(null);
+    setPendingOffer(null);
     setChatError(null);
   }
 
@@ -616,6 +745,7 @@ export default function ChatPage() {
           requiresSecondConfirm?: boolean;
           expiresAt?: string;
           itemCount?: number;
+          addressText?: string | null;
         };
       };
       const p = data.preview;
@@ -629,6 +759,7 @@ export default function ChatPage() {
         requiresSecondConfirm: p.requiresSecondConfirm === true,
         expiresAt: p.expiresAt,
         itemCount: p.itemCount,
+        addressText: p.addressText ?? null,
         stage: "previewed",
       });
     } catch {
@@ -745,9 +876,172 @@ export default function ChatPage() {
     }
   }
 
+
+  function previewExpired(p: PreviewState | null | undefined): boolean {
+    if (!p?.expiresAt) return false;
+    const t = new Date(p.expiresAt).getTime();
+    return Number.isFinite(t) && t <= nowMs;
+  }
+
+  function previewAddress(p: PreviewState): string | null {
+    return p.addressText || cart?.addressText || me?.profile.addressText || null;
+  }
+
+  function confirmPreview(p: PreviewState) {
+    if (previewBusy || consentBusy || placeBusy) return;
+    if (!preview || preview.confirmationId !== p.confirmationId) return;
+    if (previewExpired(preview)) return;
+    void grantConsent(p.confirmationId);
+  }
+
+  function confirmBox(p: PreviewState, opts: { inline?: boolean } = {}) {
+    const inlineClass = opts.inline ? "preview-panel inline-preview-card" : "preview-panel";
+    const active = preview?.confirmationId === p.confirmationId;
+    if (!active) {
+      return (
+        <div className={inlineClass + " inactive"}>
+          <p className="hint mb-0">
+            This preview is no longer active — the cart changed, a newer preview replaced it, or the order was
+            placed. Use “Preview order” in the cart to get a fresh total.
+          </p>
+        </div>
+      );
+    }
+    if (previewExpired(p)) {
+      return (
+        <div className={inlineClass + " expired"}>
+          <strong>Preview expired</strong>
+          <p className="hint">
+            {p.expiresAt
+              ? "This preview expired at " +
+                new Date(p.expiresAt).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" }) +
+                ". "
+              : ""}
+            It cannot be confirmed any more — preview again to get a fresh total.
+          </p>
+          <button
+            type="button"
+            className="btn btn-primary btn-full"
+            onClick={() => void createPreview()}
+            disabled={previewBusy || !cart || cart.items.length === 0}
+          >
+            {previewBusy ? "Previewing…" : "Preview again"}
+          </button>
+        </div>
+      );
+    }
+    const address = previewAddress(p);
+    return (
+      <div className={inlineClass} aria-label="Order preview">
+        <h3>{opts.inline ? "Confirm this order" : "Confirm your order"}</h3>
+        <div className="cart-summary" style={{ marginTop: 0, marginBottom: 4, borderTop: "none", paddingTop: 0 }}>
+          {typeof p.itemCount === "number" ? (
+            <div className="summary-row">
+              <span>Items</span>
+              <span>{p.itemCount}</span>
+            </div>
+          ) : null}
+          {typeof p.subtotal === "number" ? (
+            <div className="summary-row">
+              <span>Subtotal</span>
+              <span>{inr(p.subtotal)}</span>
+            </div>
+          ) : null}
+          {typeof p.tax === "number" ? (
+            <div className="summary-row">
+              <span>Tax</span>
+              <span>{inr(p.tax)}</span>
+            </div>
+          ) : null}
+          {typeof p.deliveryFee === "number" ? (
+            <div className="summary-row">
+              <span>Delivery fee</span>
+              <span>{p.deliveryFee === 0 ? "Free" : inr(p.deliveryFee)}</span>
+            </div>
+          ) : null}
+          <div className="summary-row summary-total">
+            <span>Exact total</span>
+            <span>{inr(p.total)}</span>
+          </div>
+        </div>
+        <p className="hint">
+          Delivering to: {address || (me?.profile.city ? me.profile.city + " (address on file)" : "saved address")}
+        </p>
+        {p.expiresAt ? (
+          <p className="hint">
+            Preview expires{" "}
+            {new Date(p.expiresAt).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}.
+          </p>
+        ) : null}
+        {p.budgetExceeded ? (
+          <div className="banner banner-warning" role="alert">
+            <strong>Over your budget</strong>
+            This total of {inr(p.total)} is over the budget in your profile. You can still confirm, or adjust your cart
+            first.
+          </div>
+        ) : null}
+        {p.cityWarning ? (
+          <div className="banner banner-warning" role="alert">
+            <strong>Delivery city warning</strong>
+            {p.cityWarning}
+          </div>
+        ) : null}
+        {p.requiresSecondConfirm ? (
+          <div className="banner banner-warning" role="alert">
+            <strong>Second confirmation needed</strong>
+            This order is above ₹2,000 (exact total {inr(p.total)}), so you will be asked to confirm twice before it
+            is placed.
+          </div>
+        ) : null}
+        {confirmWarning ? (
+          <div className="banner banner-warning" role="alert">
+            {confirmWarning}
+          </div>
+        ) : null}
+        {confirmError ? (
+          <div className="banner banner-error" role="alert">
+            <strong>Confirmation problem</strong>
+            {confirmError}
+          </div>
+        ) : null}
+        {p.stage === "previewed" ? (
+          <button
+            type="button"
+            className="btn btn-primary btn-full"
+            onClick={() => confirmPreview(p)}
+            disabled={consentBusy || placeBusy}
+          >
+            {consentBusy ? "Recording confirmation…" : "Confirm order — " + inr(p.total)}
+          </button>
+        ) : (
+          <>
+            <div className="banner banner-warning mb-0" role="alert">
+              <strong>Please confirm again</strong>
+              Exact total: {inr(p.total)}. Pressing confirm again places this order.
+            </div>
+            <button
+              type="button"
+              className="btn btn-danger btn-full"
+              onClick={() => confirmPreview(p)}
+              disabled={consentBusy || placeBusy}
+            >
+              {consentBusy || placeBusy
+                ? "Placing order…"
+                : "Confirm again — place order for " + inr(p.total)}
+            </button>
+          </>
+        )}
+        {placeBusy ? <p className="hint">Placing your order…</p> : null}
+        <p className="hint mb-0 mt-8">
+          You can also type “yes” in chat to confirm this preview instead of using the button.
+        </p>
+      </div>
+    );
+  }
+
   if (checking) {
     return (
-      <main className="page">
+      <main id="main" className="page">
         <div className="container">
           <div className="loading-box">Checking your sign-in…</div>
         </div>
@@ -771,7 +1065,7 @@ export default function ChatPage() {
     : "";
 
   return (
-    <main className="page">
+    <main id="main" className={preview ? "page chat-has-preview" : "page"}>
       <div className="container-wide">
         <div className="page-head">
           <h1 className="page-title">Chat with Genie</h1>
@@ -786,7 +1080,7 @@ export default function ChatPage() {
             <div className="row-between">
               <div>
                 <strong>Order placed — {placedOrder.restaurantName ? placedOrder.restaurantName + " · " : ""}{placedOrder.id}</strong>
-                Status: {placedOrder.status}
+                Status: {orderStatusLabel(placedOrder.status)}
                 {typeof placedOrder.total === "number" ? " · Total " + inr(placedOrder.total) : ""}
                 {typeof placedOrder.etaMinutes === "number" ? " · ETA about " + placedOrder.etaMinutes + " minutes" : ""}{" "}
                 · Simulated tracking.{" "}
@@ -827,6 +1121,8 @@ export default function ChatPage() {
               {messages.map((m) => {
                 const turnTraces = traces[m.id] ?? [];
                 const isStreamingThis = streamingId === m.id;
+                const latestStep =
+                  [...turnTraces].reverse().map((t) => t.summary || t.label).find((x) => x && x.trim()) ?? "";
                 return (
                   <div key={m.id}>
                     <div className={m.role === "user" ? "msg-row msg-row-user" : "msg-row msg-row-assistant"}>
@@ -837,7 +1133,7 @@ export default function ChatPage() {
                         ) : isStreamingThis ? (
                           <span>
                             <span className="typing-dot" aria-hidden="true" />
-                            Genie is thinking…
+                            {latestStep || "Genie is thinking…"}
                           </span>
                         ) : (
                           <span className="bubble-empty">No reply text returned.</span>
@@ -847,19 +1143,21 @@ export default function ChatPage() {
                     {turnTraces.length > 0 ? (
                       <details className="tool-trace trace-details">
                         <summary className="trace-summary">
-                          Show steps Genie took ({turnTraces.filter((t) => t.kind === "tool-call").length})
+                          Show steps Genie took ({turnTraces.filter((t) => t.id !== "start").length})
                         </summary>
                         <div className="trace-list">
                           {turnTraces.map((t) => (
-                            <div key={t.id} className={t.kind === "tool-call" ? "trace-item trace-use" : "trace-item trace-result"}>
+                            <div key={t.id} className="trace-item">
                               <div className="trace-head">
-                                <span className="trace-kind">{t.kind === "tool-call" ? "Called" : "Result"}</span>
-                                <span className="trace-name">{toolLabel(t.toolName)}</span>
+                                <span className="trace-name">{t.summary || t.label || "Working…"}</span>
                               </div>
-                              {t.body ? (
+                              {t.label && t.summary && t.label !== t.summary ? (
+                                <div className="trace-sub">{t.label}</div>
+                              ) : null}
+                              {t.raw !== undefined && t.raw !== null ? (
                                 <details className="trace-raw">
                                   <summary>Details</summary>
-                                  <pre className="trace-body">{t.body}</pre>
+                                  <pre className="trace-body">{traceBody(t.raw)}</pre>
                                 </details>
                               ) : null}
                             </div>
@@ -867,12 +1165,49 @@ export default function ChatPage() {
                         </div>
                       </details>
                     ) : null}
+                    {messagePreviews[m.id]
+                      ? (() => {
+                          const storedPreview = messagePreviews[m.id];
+                          const livePreview =
+                            preview && preview.confirmationId === storedPreview.confirmationId
+                              ? preview
+                              : storedPreview;
+                          return (
+                            <div className="inline-preview-wrap">
+                              {confirmBox(livePreview, { inline: true })}
+                            </div>
+                          );
+                        })()
+                      : null}
                   </div>
                 );
               })}
               <div ref={messagesEndRef} />
             </div>
 
+            {pendingOffer ? (
+              <div className="offer-card">
+                <div className="offer-head">
+                  <strong>Pending suggestion</strong>
+                  <span className="small">
+                    {pendingOffer.qty ?? 1} × {pendingOffer.dishName}
+                    {pendingOffer.restaurantName ? " · " + pendingOffer.restaurantName : ""}
+                  </span>
+                </div>
+                <div className="small">
+                  Total {typeof pendingOffer.quotedTotal === "number" ? inr(pendingOffer.quotedTotal) : "—"}
+                  {typeof pendingOffer.spiceLevel === "number" ? " · Spice level " + pendingOffer.spiceLevel : ""}
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={() => void sendText("yes")}
+                >
+                  Add this dish
+                </button>
+                <p className="hint mb-0">Genie saved this suggestion. Say "yes" (or click Add) and it is added with exactly this quantity.</p>
+              </div>
+            ) : null}
             <div className="composer">
               <div className="quick-chips" aria-label="Quick prompts">
                 {QUICK_PROMPTS.map((q) => (
@@ -901,7 +1236,7 @@ export default function ChatPage() {
               </form>
               <p className="composer-hint mb-0">
                 Press Enter to send, Shift+Enter for a new line. After an order preview appears, confirm with the
-                button in the cart panel or type “yes” in chat.
+                button inside Genie&apos;s preview, the confirm bar, or by typing “yes” in chat.
               </p>
             </div>
           </section>
@@ -912,6 +1247,7 @@ export default function ChatPage() {
                 <h2>Cart</h2>
                 <div className="cart-restaurant">
                   {cart?.restaurantName ? "From " + cart.restaurantName : "Nothing here yet"}
+                  {cart?.addressText ? " · Delivering to: " + cart.addressText : ""}
                   {itemCount > 0 ? " · " + itemCount + (itemCount === 1 ? " item" : " items") : ""}
                 </div>
               </div>
@@ -932,6 +1268,18 @@ export default function ChatPage() {
               {cartInfo ? (
                 <div className="banner banner-info" role="status">
                   {cartInfo}
+                </div>
+              ) : null}
+              {cart?.budgetWarning ? (
+                <div className="banner banner-warning" role="alert">
+                  <strong>Budget warning</strong>
+                  {cart.budgetWarning}
+                </div>
+              ) : null}
+              {cart?.cityWarning ? (
+                <div className="banner banner-warning" role="alert">
+                  <strong>Delivery city warning</strong>
+                  {cart.cityWarning}
                 </div>
               ) : null}
 
@@ -955,6 +1303,7 @@ export default function ChatPage() {
                             <div className="cart-item-name">{item.name}</div>
                             <div className="cart-item-meta">
                               {inr(item.price)} each
+                              {typeof item.spiceLevel === "number" ? " · Spice level " + item.spiceLevel : ""}
                               {item.allergens.length > 0 ? " · Contains: " + item.allergens.map(humanizeAllergen).join(", ") : ""}
                             </div>
                           </div>
@@ -990,24 +1339,26 @@ export default function ChatPage() {
                     ))}
                   </div>
 
-                  <div className="cart-summary">
-                    <div className="summary-row">
-                      <span>Subtotal</span>
-                      <span>{inr(cart.subtotal)}</span>
+                  {preview ? null : (
+                    <div className="cart-summary">
+                      <div className="summary-row">
+                        <span>Subtotal</span>
+                        <span>{inr(cart.subtotal)}</span>
+                      </div>
+                      <div className="summary-row">
+                        <span>Tax</span>
+                        <span>{inr(cart.tax)}</span>
+                      </div>
+                      <div className="summary-row">
+                        <span>Delivery fee</span>
+                        <span>{cart.deliveryFee === 0 ? "Free" : inr(cart.deliveryFee)}</span>
+                      </div>
+                      <div className="summary-row summary-total">
+                        <span>Total</span>
+                        <span>{inr(cart.total)}</span>
+                      </div>
                     </div>
-                    <div className="summary-row">
-                      <span>Tax</span>
-                      <span>{inr(cart.tax)}</span>
-                    </div>
-                    <div className="summary-row">
-                      <span>Delivery fee</span>
-                      <span>{cart.deliveryFee === 0 ? "Free" : inr(cart.deliveryFee)}</span>
-                    </div>
-                    <div className="summary-row summary-total">
-                      <span>Total</span>
-                      <span>{inr(cart.total)}</span>
-                    </div>
-                  </div>
+                  )}
                   {typeof cart.etaMinutes === "number" ? (
                     <p className="eta-line">Estimated delivery in about {cart.etaMinutes} minutes.</p>
                   ) : null}
@@ -1028,111 +1379,49 @@ export default function ChatPage() {
                 </>
               )}
 
-              {preview && cart && cart.items.length > 0 ? (
-                <div className="preview-panel" aria-label="Order preview">
-                  <h3>Confirm your order</h3>
-                  <div className="cart-summary" style={{ marginBottom: 4 }}>
-                    {typeof preview.itemCount === "number" ? (
-                      <div className="summary-row">
-                        <span>Items</span>
-                        <span>{preview.itemCount}</span>
-                      </div>
-                    ) : null}
-                    {typeof preview.subtotal === "number" ? (
-                      <div className="summary-row">
-                        <span>Subtotal</span>
-                        <span>{inr(preview.subtotal)}</span>
-                      </div>
-                    ) : null}
-                    {typeof preview.tax === "number" ? (
-                      <div className="summary-row">
-                        <span>Tax</span>
-                        <span>{inr(preview.tax)}</span>
-                      </div>
-                    ) : null}
-                    {typeof preview.deliveryFee === "number" ? (
-                      <div className="summary-row">
-                        <span>Delivery fee</span>
-                        <span>{preview.deliveryFee === 0 ? "Free" : inr(preview.deliveryFee)}</span>
-                      </div>
-                    ) : null}
-                    <div className="summary-row summary-total">
-                      <span>Exact total</span>
-                      <span>{inr(preview.total)}</span>
-                    </div>
-                  </div>
-                  {preview.expiresAt ? (
-                    <p className="hint">
-                      Preview expires{" "}
-                      {new Date(preview.expiresAt).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}.
-                    </p>
-                  ) : null}
-
-                  {preview.budgetExceeded ? (
-                    <div className="banner banner-warning" role="alert">
-                      <strong>Over your budget</strong>
-                      This total of {inr(preview.total)} is over the budget in your profile. You can still confirm, or
-                      adjust your cart first.
-                    </div>
-                  ) : null}
-
-                  {preview.requiresSecondConfirm ? (
-                    <div className="banner banner-warning" role="alert">
-                      <strong>Second confirmation needed</strong>
-                      This order is above ₹2,000 (exact total {inr(preview.total)}), so you will be asked to confirm
-                      twice before it is placed.
-                    </div>
-                  ) : null}
-
-                  {confirmWarning ? (
-                    <div className="banner banner-warning" role="alert">
-                      {confirmWarning}
-                    </div>
-                  ) : null}
-                  {confirmError ? (
-                    <div className="banner banner-error" role="alert">
-                      <strong>Confirmation problem</strong>
-                      {confirmError}
-                    </div>
-                  ) : null}
-
-                  {preview.stage === "previewed" ? (
-                    <button
-                      type="button"
-                      className="btn btn-primary btn-full"
-                      onClick={() => void grantConsent(preview.confirmationId)}
-                      disabled={consentBusy || placeBusy}
-                    >
-                      {consentBusy ? "Recording confirmation…" : "Confirm order — " + inr(preview.total)}
-                    </button>
-                  ) : (
-                    <>
-                      <div className="banner banner-warning mb-0" role="alert">
-                        <strong>Please confirm again</strong>
-                        Exact total: {inr(preview.total)}. Pressing confirm again places this order.
-                      </div>
-                      <button
-                        type="button"
-                        className="btn btn-danger btn-full"
-                        onClick={() => void grantConsent(preview.confirmationId)}
-                        disabled={consentBusy || placeBusy}
-                      >
-                        {consentBusy || placeBusy
-                          ? "Placing order…"
-                          : "Confirm again — place order for " + inr(preview.total)}
-                      </button>
-                    </>
-                  )}
-                  {placeBusy ? <p className="hint">Placing your order…</p> : null}
-                  <p className="hint mb-0 mt-8">
-                    You can also type “yes” in chat to confirm this preview instead of using the button.
-                  </p>
-                </div>
-              ) : null}
+              {preview && cart && cart.items.length > 0 ? confirmBox(preview) : null}
             </div>
           </aside>
-        </div>
+         </div>
       </div>
+
+      {preview && cart && cart.items.length > 0 ? (
+        <div className="preview-sticky-bar" role="region" aria-label="Order confirmation">
+          <div className="preview-sticky-info">
+            <strong>Exact total {inr(preview.total)}</strong>
+            <span>
+              {previewExpired(preview)
+                ? "Preview expired — preview again to continue"
+                : preview.stage === "awaiting-second"
+                  ? "Preview ready — confirm again to place this order"
+                  : "Preview ready — confirm to place your order"}
+            </span>
+          </div>
+          {previewExpired(preview) ? (
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => void createPreview()}
+              disabled={previewBusy}
+            >
+              {previewBusy ? "Previewing…" : "Preview again"}
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => confirmPreview(preview)}
+              disabled={consentBusy || placeBusy}
+            >
+              {consentBusy || placeBusy
+                ? "Placing…"
+                : preview.stage === "awaiting-second"
+                  ? "Confirm again — " + inr(preview.total)
+                  : "Confirm — " + inr(preview.total)}
+            </button>
+          )}
+        </div>
+      ) : null}
     </main>
   );
 }

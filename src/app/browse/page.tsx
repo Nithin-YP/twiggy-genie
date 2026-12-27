@@ -15,6 +15,46 @@ interface MeUser {
   id: string;
   displayName: string | null;
   role?: string;
+  profile?: { city?: string | null };
+}
+
+interface BrowseFilters {
+  city: string;
+  cuisine: string;
+  query: string;
+  vegOnly: boolean;
+  maxPrice: string;
+  maxEtaMins: string;
+  minRating: string;
+  sort: string;
+}
+
+function clampMinRating(raw: string): string {
+  if (raw.trim() === "") return "";
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return "";
+  if (n > 5) return "5";
+  if (n < 0) return "0";
+  return raw;
+}
+
+// S8: filters live in the URL so reload, Back and shared links keep them.
+function readFiltersFromUrl(): { filters: BrowseFilters; hasCityParam: boolean } {
+  const sp = new URLSearchParams(window.location.search);
+  const so = sp.get("sort");
+  return {
+    hasCityParam: sp.has("city"),
+    filters: {
+      city: sp.get("city") ?? "",
+      cuisine: sp.get("cuisine") ?? "",
+      query: sp.get("q") ?? sp.get("query") ?? "",
+      vegOnly: sp.get("vegOnly") === "true" || sp.get("vegOnly") === "1",
+      maxPrice: sp.get("maxPrice") ?? "",
+      maxEtaMins: sp.get("maxEtaMins") ?? "",
+      minRating: clampMinRating(sp.get("minRating") ?? ""),
+      sort: so === "eta" || so === "price" || so === "rating" ? so : "rating",
+    },
+  };
 }
 
 async function errorMessage(res: Response): Promise<string> {
@@ -64,27 +104,36 @@ export default function BrowsePage() {
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const requestSeqRef = useRef(0);
+  const cityExplicitRef = useRef(false);
+  const defaultCityAppliedRef = useRef(false);
 
   // Read deep-link filters from the URL after mount (avoids Suspense/CSR bailout).
   useEffect(() => {
-    const sp = new URLSearchParams(window.location.search);
-    const c = sp.get("city") ?? "";
-    const cu = sp.get("cuisine") ?? "";
-    const q = sp.get("q") ?? sp.get("query") ?? "";
-    const v = sp.get("vegOnly");
-    const mp = sp.get("maxPrice") ?? "";
-    const me_ = sp.get("maxEtaMins") ?? "";
-    const mr = sp.get("minRating") ?? "";
-    const so = sp.get("sort");
-    setCity(c);
-    setCuisine(cu);
-    setQuery(q);
-    setVegOnly(v === "true" || v === "1");
-    setMaxPrice(mp);
-    setMaxEtaMins(me_);
-    setMinRating(mr);
-    setSort(so === "eta" || so === "price" || so === "rating" ? so : "rating");
+    const { filters, hasCityParam } = readFiltersFromUrl();
+    cityExplicitRef.current = hasCityParam;
+    setCity(filters.city);
+    setCuisine(filters.cuisine);
+    setQuery(filters.query);
+    setVegOnly(filters.vegOnly);
+    setMaxPrice(filters.maxPrice);
+    setMaxEtaMins(filters.maxEtaMins);
+    setMinRating(filters.minRating);
+    setSort(filters.sort);
     setParamsReady(true);
+    function onPopState() {
+      const next = readFiltersFromUrl();
+      cityExplicitRef.current = next.hasCityParam;
+      setCity(next.filters.city);
+      setCuisine(next.filters.cuisine);
+      setQuery(next.filters.query);
+      setVegOnly(next.filters.vegOnly);
+      setMaxPrice(next.filters.maxPrice);
+      setMaxEtaMins(next.filters.maxEtaMins);
+      setMinRating(next.filters.minRating);
+      setSort(next.filters.sort);
+    }
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
   }, []);
 
   useEffect(() => {
@@ -111,6 +160,40 @@ export default function BrowsePage() {
     };
   }, []);
 
+  // P2: signed-in customers start on their own city unless the URL already chose one.
+  useEffect(() => {
+    if (!authChecked || defaultCityAppliedRef.current) return;
+    defaultCityAppliedRef.current = true;
+    const homeCity = me?.profile?.city?.trim() ?? "";
+    if (!cityExplicitRef.current && !city && (CITIES as readonly string[]).includes(homeCity)) {
+      setCity(homeCity);
+      cityExplicitRef.current = true;
+    }
+  }, [authChecked, me, city]);
+
+  // S8: mirror every filter change into the URL (replaceState, so Back still leaves the page).
+  useEffect(() => {
+    if (!paramsReady) return;
+    const timer = window.setTimeout(() => {
+      const params = new URLSearchParams();
+      if (city) params.set("city", city);
+      else if (me?.profile?.city) params.set("city", "");
+      if (cuisine) params.set("cuisine", cuisine);
+      if (query.trim()) params.set("q", query.trim());
+      if (vegOnly) params.set("vegOnly", "true");
+      if (maxPrice.trim() !== "") params.set("maxPrice", maxPrice.trim());
+      if (maxEtaMins.trim() !== "") params.set("maxEtaMins", maxEtaMins.trim());
+      const clampedRating = clampMinRating(minRating);
+      if (clampedRating !== "") params.set("minRating", clampedRating);
+      if (sort && sort !== "rating") params.set("sort", sort);
+      const qs = params.toString();
+      if (window.location.search !== (qs ? "?" + qs : "")) {
+        window.history.replaceState(null, "", window.location.pathname + (qs ? "?" + qs : "") + window.location.hash);
+      }
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [paramsReady, city, cuisine, query, vegOnly, maxPrice, maxEtaMins, minRating, sort, me]);
+
   const loadFirst = useCallback(async () => {
     const seq = ++requestSeqRef.current;
     setLoading(true);
@@ -123,7 +206,8 @@ export default function BrowsePage() {
       if (vegOnly) params.set("vegOnly", "true");
       if (maxPrice.trim() !== "") params.set("maxPrice", maxPrice.trim());
       if (maxEtaMins.trim() !== "") params.set("maxEtaMins", maxEtaMins.trim());
-      if (minRating.trim() !== "") params.set("minRating", minRating.trim());
+      const clampedRating = clampMinRating(minRating);
+      if (clampedRating !== "") params.set("minRating", clampedRating);
       if (sort) params.set("sort", sort);
       params.set("limit", String(PAGE_SIZE));
       params.set("offset", "0");
@@ -171,7 +255,8 @@ export default function BrowsePage() {
       if (vegOnly) params.set("vegOnly", "true");
       if (maxPrice.trim() !== "") params.set("maxPrice", maxPrice.trim());
       if (maxEtaMins.trim() !== "") params.set("maxEtaMins", maxEtaMins.trim());
-      if (minRating.trim() !== "") params.set("minRating", minRating.trim());
+      const clampedRating = clampMinRating(minRating);
+      if (clampedRating !== "") params.set("minRating", clampedRating);
       if (sort) params.set("sort", sort);
       params.set("limit", String(PAGE_SIZE));
       params.set("offset", String(restaurants.length));
@@ -388,7 +473,7 @@ export default function BrowsePage() {
                 max={5}
                 step={0.1}
                 value={minRating}
-                onChange={(e) => setMinRating(e.target.value)}
+                onChange={(e) => setMinRating(clampMinRating(e.target.value))}
                 placeholder="Any"
               />
             </div>

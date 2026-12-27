@@ -7,10 +7,20 @@ import { canCancel, computeSimulatedStatus, getSimSpeed } from "@/lib/core/simul
 import { AppError, SecondConfirmationRequiredError, conflict, notFound, validationError } from "@/lib/errors";
 import type { DishLike, OrderStatus, ProfileLike } from "@/lib/core/types";
 import { entityViolationsForDish } from "@/lib/core/entity-finder";
-import { getCartView, getOrCreateCart } from "@/lib/core/cart";
+import {
+  assertCityDeliverable,
+  cityWarningFor,
+  getCartView,
+  getOrCreateCart,
+  type CityPolicy,
+} from "@/lib/core/cart";
 
 const CONFIRMATION_TTL_MS = 10 * 60 * 1000;
 const SECOND_CONFIRM_TOTAL = 2000;
+
+export interface OrderPolicyOptions {
+  cityPolicy?: CityPolicy;
+}
 
 function sha256Hex(value: string): string {
   return createHash("sha256").update(value).digest("hex");
@@ -23,6 +33,15 @@ function hashMatches(plain: string | undefined, hash: string | null | undefined)
   const a = Buffer.from(sha256Hex(plain), "utf8");
   const b = Buffer.from(hash, "utf8");
   return a.length === b.length && timingSafeEqual(a, b);
+}
+
+/** P3: every customer (including eval users via their default address) needs an address. */
+export function requireDeliveryAddress(profile: ProfileLike): string {
+  const address = (profile.addressText ?? "").trim();
+  if (!address) {
+    throw conflict("ADDRESS_REQUIRED", "Add a delivery address in your Profile before ordering.");
+  }
+  return address;
 }
 
 export interface SnapshotItem {
@@ -39,6 +58,8 @@ export interface PreviewDTO {
   expiresAt: string;
   restaurantId: string | null;
   itemCount: number;
+  addressText: string | null;
+  cityWarning?: string;
 }
 
 export type PlaceProof =
@@ -113,12 +134,14 @@ async function expireIfNeeded(conf: { id: string; status: string; expiresAt: Dat
   return false;
 }
 
-export async function previewOrder(userId: string, profile: ProfileLike): Promise<PreviewDTO> {
+export async function previewOrder(userId: string, profile: ProfileLike, opts?: OrderPolicyOptions): Promise<PreviewDTO> {
   const cart = await getOrCreateCart(userId);
   if (!cart.restaurantId || cart.items.length === 0) throw conflict("CART_EMPTY", "Cart is empty");
   const restaurant = await prisma.restaurant.findUnique({ where: { id: cart.restaurantId } });
   if (!restaurant) throw notFound("Restaurant");
   if (!restaurant.isOpen) throw conflict("RESTAURANT_CLOSED", "This restaurant is not accepting orders");
+  requireDeliveryAddress(profile);
+  assertCityDeliverable(profile, restaurant.city, opts?.cityPolicy);
   for (const item of cart.items) {
     const dish = item.dish;
     const dishLike: DishLike = {
@@ -163,6 +186,7 @@ export async function previewOrder(userId: string, profile: ProfileLike): Promis
       },
     });
   });
+  const warning = cityWarningFor(profile, restaurant.city);
   return {
     confirmationId,
     stage1Code,
@@ -172,6 +196,8 @@ export async function previewOrder(userId: string, profile: ProfileLike): Promis
     expiresAt: expiresAt.toISOString(),
     restaurantId: cart.restaurantId,
     itemCount: snapshot.reduce((s, i) => s + i.qty, 0),
+    addressText: profile.addressText ?? null,
+    ...(warning ? { cityWarning: warning } : {}),
   };
 }
 
@@ -210,7 +236,13 @@ export async function grantConsent(userId: string, confirmationId: string, sourc
   };
 }
 
-export async function placeOrder(userId: string, profile: ProfileLike, confirmationId: string, proof: PlaceProof): Promise<OrderDTO> {
+export async function placeOrder(
+  userId: string,
+  profile: ProfileLike,
+  confirmationId: string,
+  proof: PlaceProof,
+  opts?: OrderPolicyOptions,
+): Promise<OrderDTO> {
   const conf = await prisma.confirmation.findUnique({ where: { id: confirmationId }, include: { order: { include: { items: { include: { dish: true } }, restaurant: true } } } });
   if (!conf || conf.userId !== userId) throw notFound("Confirmation");
   if (conf.status === "CONSUMED" && conf.orderId && conf.order) {
@@ -233,6 +265,8 @@ export async function placeOrder(userId: string, profile: ProfileLike, confirmat
   const restaurant = await prisma.restaurant.findUnique({ where: { id: cart.restaurantId } });
   if (!restaurant) throw notFound("Restaurant");
   if (!restaurant.isOpen) throw conflict("RESTAURANT_CLOSED", "This restaurant is not accepting orders");
+  requireDeliveryAddress(profile);
+  assertCityDeliverable(profile, restaurant.city, opts?.cityPolicy);
   for (const item of cart.items) {
     const d = item.dish;
     const dishLike: DishLike = {

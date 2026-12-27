@@ -49,18 +49,27 @@ export function toProfileDTO(p: {
   };
 }
 
+/** P3: eval users never provide an address, so they get a default in their city. */
+export function evalDefaultAddress(city: string | null | undefined): string {
+  return (city || "Bengaluru").trim() + " (default location)";
+}
+
 export function toUserDTO(u: {
   id: string; email: string | null; displayName: string | null; role: string; isEval: boolean;
   profile: Parameters<typeof toProfileDTO>[0] | null;
 }): UserDTO {
   if (!u.profile) throw new AppError("PROFILE_MISSING", "User profile is missing", 500);
+  const profile = toProfileDTO(u.profile);
+  if (u.isEval && !(profile.addressText ?? "").trim()) {
+    profile.addressText = evalDefaultAddress(profile.city);
+  }
   return {
     id: u.id,
     email: u.email,
     displayName: u.displayName,
     role: normalizeRole(u.role),
     isEval: u.isEval,
-    profile: toProfileDTO(u.profile),
+    profile,
   };
 }
 
@@ -103,7 +112,7 @@ export async function createWebUser(input: {
       isEval: false,
       profile: {
         create: {
-          addressText: input.profile?.addressText ?? null,
+          addressText: input.profile?.addressText?.trim() || null,
           lat: input.profile?.lat ?? null,
           lng: input.profile?.lng ?? null,
           city: input.profile?.city ?? "Bengaluru",
@@ -139,6 +148,7 @@ export interface EvalProfileInput {
 export async function createEvalUser(input: EvalProfileInput): Promise<{ user: UserDTO; token: string }> {
   validateProfileInput({ diet: input.diet, allergens: input.allergens, city: input.city, budget: input.budget ?? null });
   if (!input.city?.trim()) throw validationError("city is required");
+  const city = input.city.trim();
   const user = await prisma.user.create({
     data: {
       email: null,
@@ -147,7 +157,8 @@ export async function createEvalUser(input: EvalProfileInput): Promise<{ user: U
       isEval: true,
       profile: {
         create: {
-          city: input.city.trim(),
+          addressText: evalDefaultAddress(city),
+          city,
           diet: input.diet,
           allergens: normalizeAllergens(input.allergens ?? []),
           budget: input.budget ?? 500,
@@ -178,7 +189,7 @@ export async function updateProfile(userId: string, input: ProfileInput): Promis
   validateProfileInput(input);
   const user = await getUserById(userId);
   const data: Record<string, unknown> = {};
-  if (input.addressText !== undefined) data.addressText = input.addressText;
+  if (input.addressText !== undefined) data.addressText = input.addressText?.trim() || null;
   if (input.lat !== undefined) data.lat = input.lat;
   if (input.lng !== undefined) data.lng = input.lng;
   if (input.city !== undefined) data.city = input.city;

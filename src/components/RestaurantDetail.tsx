@@ -5,7 +5,7 @@ import Link from "next/link";
 import type { DishDTO, RestaurantDTO } from "@/lib/core/catalog";
 import { Icon } from "@/components/Icons";
 import AuthPrompt from "@/components/AuthPrompt";
-import { cuisineAlt, cuisineImage, dishImage } from "@/lib/ui/cuisine";
+import { cuisineAlt, cuisineImage } from "@/lib/ui/cuisine";
 import { allergenLabel, dietLabel, inr, spiceLabel, vegLabel } from "@/lib/ui/format";
 
 interface CartItem {
@@ -82,6 +82,7 @@ export default function RestaurantDetail({
   const [dishes, setDishes] = useState<DishDTO[]>(initialDishes);
   const [me, setMe] = useState<MeUser | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
+  const [menuReady, setMenuReady] = useState(false);
   const [cart, setCart] = useState<CartSummary | null>(null);
 
   const [query, setQuery] = useState("");
@@ -98,7 +99,10 @@ export default function RestaurantDetail({
       try {
         const meRes = await fetch("/api/auth/me", { credentials: "include" });
         if (!meRes.ok) {
-          if (!cancelled) setAuthChecked(true);
+          if (!cancelled) {
+            setAuthChecked(true);
+            setMenuReady(true);
+          }
           return;
         }
         const meData = (await meRes.json()) as { user?: MeUser };
@@ -106,7 +110,10 @@ export default function RestaurantDetail({
         const user = meData.user ?? null;
         setMe(user);
         setAuthChecked(true);
-        if (!user) return;
+        if (!user) {
+          setMenuReady(true);
+          return;
+        }
         const [menuRes, cartRes] = await Promise.all([
           fetch("/api/restaurants/" + encodeURIComponent(restaurantId) + "/menu", {
             credentials: "include",
@@ -125,8 +132,12 @@ export default function RestaurantDetail({
           const cartData = (await cartRes.json()) as { cart?: CartSummary };
           if (!cancelled && cartData.cart) setCart(cartData.cart);
         }
+        setMenuReady(true);
       } catch {
-        if (!cancelled) setAuthChecked(true);
+        if (!cancelled) {
+          setAuthChecked(true);
+          setMenuReady(true);
+        }
       }
     })();
     return () => {
@@ -192,6 +203,11 @@ export default function RestaurantDetail({
 
   const cartCount = cart ? cart.items.reduce((sum, i) => sum + i.qty, 0) : 0;
   const nextPath = "/restaurants/" + restaurantId;
+  const profileCity = me?.profile?.city?.trim() || "";
+  const deliversToCity = !profileCity || restaurant.city.toLowerCase() === profileCity.toLowerCase();
+  const hoursNote = restaurant.openHours
+    ? "Listed hours: " + restaurant.openHours + (restaurant.isOpen ? " · accepting orders now" : "")
+    : "Hours not listed";
 
   return (
     <main id="main" className="page restaurant-page">
@@ -222,8 +238,8 @@ export default function RestaurantDetail({
               </div>
               <div>
                 <Icon name="clock" size={16} />
-                <strong>{restaurant.etaMinutes} min</strong>
-                <span>estimated delivery</span>
+                <strong>from {restaurant.etaMinutes} min</strong>
+                <span>fastest dish, estimated delivery</span>
               </div>
               <div>
                 <Icon name="wallet" size={16} />
@@ -235,7 +251,7 @@ export default function RestaurantDetail({
               <div>
                 <Icon name="pin" size={16} />
                 <strong>{restaurant.city}</strong>
-                <span>{restaurant.openHours || "Hours not listed"}</span>
+                <span>{hoursNote}</span>
               </div>
             </div>
 
@@ -244,6 +260,14 @@ export default function RestaurantDetail({
                 <strong>This kitchen is currently closed</strong>
                 You can browse the menu, but adding dishes and placing orders are blocked by the server until it
                 reopens.
+              </div>
+            ) : null}
+
+            {me && !deliversToCity ? (
+              <div className="banner banner-warning" role="note">
+                <strong>Doesn&apos;t deliver to {profileCity}</strong>
+                This restaurant is in {restaurant.city}, and your profile city is {profileCity}. You can look around the
+                menu, but adding dishes and ordering here are blocked.
               </div>
             ) : null}
 
@@ -320,7 +344,11 @@ export default function RestaurantDetail({
               </div>
             ) : null}
 
-            {dishes.length === 0 ? (
+            {!authChecked || !menuReady ? (
+              <div className="loading-box" role="status">
+                Checking your profile against this menu…
+              </div>
+            ) : dishes.length === 0 ? (
               <div className="empty-state">
                 <h3>No dishes on this menu yet</h3>
                 <p>This restaurant has no dishes listed in the demo dataset. Try another kitchen.</p>
@@ -346,18 +374,18 @@ export default function RestaurantDetail({
             ) : (
               <div className="menu-grid">
                 {visibleDishes.map((dish) => {
-                  const blocked = !dish.compliantForUser;
+                  const blockedByCity = !deliversToCity;
+                  const blocked = blockedByCity || !dish.compliantForUser;
                   const busy = addingId === dish.id;
                   const reasons = (dish.guardrailReasons ?? []).map(reasonText).join(" · ");
                   return (
                     <article key={dish.id} className={blocked ? "menu-dish blocked" : "menu-dish"}>
-                      <div className="menu-dish-media">
-                        <img src={dishImage(restaurant.cuisine, dish.name)} alt={dish.name} loading="lazy" />
-                        <span className={vegMarkClass(dish.vegType)} aria-label={vegLabel(dish.vegType)} />
-                      </div>
                       <div className="menu-dish-body">
                         <div className="menu-dish-head">
-                          <h3>{dish.name}</h3>
+                          <div className="menu-dish-title">
+                            <span className={vegMarkClass(dish.vegType)} aria-label={vegLabel(dish.vegType)} />
+                            <h3>{dish.name}</h3>
+                          </div>
                           <span className="menu-price">{inr(dish.price)}</span>
                         </div>
                         <div className="badge-row">
@@ -374,13 +402,19 @@ export default function RestaurantDetail({
                           {dish.allergens.length > 0 ? dish.allergens.map(allergenLabel).join(", ") : "none listed"} ·{" "}
                           {dish.etaMinutes} min · {inr(dish.estimatedGrandTotal)} for one incl. tax &amp; delivery
                         </p>
-                        {blocked ? (
+                        {blockedByCity ? (
+                          <div className="menu-block-note">Doesn&apos;t deliver to {profileCity}.</div>
+                        ) : blocked ? (
                           <div className="menu-block-note">
                             Blocked by your profile: {reasons || "conflicts with your saved diet or allergens"}.
                           </div>
                         ) : null}
                         <div className="menu-dish-foot">
-                          {blocked ? (
+                          {blockedByCity ? (
+                            <button type="button" className="btn btn-ghost btn-sm" disabled>
+                              Doesn&apos;t deliver to {profileCity}
+                            </button>
+                          ) : blocked ? (
                             <button type="button" className="btn btn-ghost btn-sm" disabled>
                               Blocked for you
                             </button>

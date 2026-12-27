@@ -2,6 +2,17 @@ export function inr(n: number): string {
   return "₹" + n.toLocaleString("en-IN", { maximumFractionDigits: 2 });
 }
 
+/** P9: mask customer emails shown in staff screens, e.g. `priya•••@example.com`. */
+export function maskEmail(email?: string | null): string | null {
+  if (!email) return null;
+  const at = email.indexOf("@");
+  if (at <= 0) return email;
+  const local = email.slice(0, at);
+  const domain = email.slice(at);
+  const keep = local.slice(0, Math.min(2, Math.max(1, local.length - 1)));
+  return keep + "•••" + domain;
+}
+
 export function initials(name?: string | null, email?: string | null): string {
   const source = (name?.trim() || email?.trim() || "User").replace(/[^a-zA-Z0-9\s@._-]/g, "");
   const parts = source.split(/[\s@._-]+/).filter(Boolean);

@@ -49,10 +49,19 @@ const DEMO_DISPLAY_NAME = "Demo User";
 const DEMO_PASSWORD = "DemoPass123!";
 const ADMIN_EMAIL = "admin@twiggy.local";
 const ADMIN_DISPLAY_NAME = "Ops Admin";
-const ADMIN_PASSWORD = "AdminPass123!";
 const SUPPORT_EMAIL = "support@twiggy.local";
 const SUPPORT_DISPLAY_NAME = "Support Desk";
-const SUPPORT_PASSWORD = "SupportPass123!";
+// Staff passwords are never hardcoded in the repository. Supply them through
+// the environment when seeding; otherwise a random one-time password is
+// generated on first creation and printed once.
+const ADMIN_PASSWORD = process.env.SEED_ADMIN_PASSWORD?.trim() || "";
+const SUPPORT_PASSWORD = process.env.SEED_SUPPORT_PASSWORD?.trim() || "";
+function requireSeedStaffPassword(label: string, envValue: string): string {
+  if (envValue) return envValue;
+  const generated = randomBytes(18).toString("base64url");
+  console.log("[seed] No " + label + " password supplied; generated one-time password: " + generated);
+  return generated;
+}
 
 const scryptAsync = promisify(scrypt) as unknown as (
   password: string,
@@ -282,20 +291,27 @@ async function main(): Promise<void> {
     });
 
     // Operations accounts for role-based access control (RBAC).
-    const adminHash = await hashSeedPassword(ADMIN_PASSWORD);
+    // Rotate the password only when supplied via the environment (or when
+    // creating the account); re-seeding never resets a rotated password.
+    const existingAdmin = await prisma.user.findUnique({ where: { email: ADMIN_EMAIL } });
+    const adminHash = ADMIN_PASSWORD
+      ? await hashSeedPassword(ADMIN_PASSWORD)
+      : existingAdmin
+        ? null
+        : await hashSeedPassword(requireSeedStaffPassword("admin", "SEED_ADMIN_PASSWORD"));
     const admin = await prisma.user.upsert({
       where: { email: ADMIN_EMAIL },
       create: {
         email: ADMIN_EMAIL,
         displayName: ADMIN_DISPLAY_NAME,
         role: "ADMIN",
-        passwordHash: adminHash,
+        passwordHash: adminHash as string,
         isEval: false,
       },
       update: {
         displayName: ADMIN_DISPLAY_NAME,
         role: "ADMIN",
-        passwordHash: adminHash,
+        ...(adminHash ? { passwordHash: adminHash } : {}),
         isEval: false,
       },
     });
@@ -305,20 +321,25 @@ async function main(): Promise<void> {
       update: { city: "Bengaluru", diet: "nonveg", allergens: [], budget: null },
     });
 
-    const supportHash = await hashSeedPassword(SUPPORT_PASSWORD);
+    const existingSupport = await prisma.user.findUnique({ where: { email: SUPPORT_EMAIL } });
+    const supportHash = SUPPORT_PASSWORD
+      ? await hashSeedPassword(SUPPORT_PASSWORD)
+      : existingSupport
+        ? null
+        : await hashSeedPassword(requireSeedStaffPassword("support", "SEED_SUPPORT_PASSWORD"));
     const support = await prisma.user.upsert({
       where: { email: SUPPORT_EMAIL },
       create: {
         email: SUPPORT_EMAIL,
         displayName: SUPPORT_DISPLAY_NAME,
         role: "SUPPORT",
-        passwordHash: supportHash,
+        passwordHash: supportHash as string,
         isEval: false,
       },
       update: {
         displayName: SUPPORT_DISPLAY_NAME,
         role: "SUPPORT",
-        passwordHash: supportHash,
+        ...(supportHash ? { passwordHash: supportHash } : {}),
         isEval: false,
       },
     });

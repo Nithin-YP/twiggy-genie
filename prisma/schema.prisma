@@ -27,6 +27,7 @@ model User {
   orders       Order[]
   confirmations Confirmation[]
   idempotencyKeys IdempotencyKey[]
+  pendingOffer PendingOffer?
 }
 
 model Profile {
@@ -178,4 +179,22 @@ model IdempotencyKey {
   createdAt    DateTime @default(now())
 
   @@unique([userId, tool, key])
+}
+
+model PendingOffer {
+  id             String   @id @default(cuid())
+  userId         String   @unique
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  dishId         String
+  dishName       String
+  restaurantId   String
+  restaurantName String
+  qty            Int
+  mode           String   @default("replace")
+  quotedTotal    Int
+  quotedPrice    Int
+  assistantText  String?
+  status         String   @default("OPEN")
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
 }

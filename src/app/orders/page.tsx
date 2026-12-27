@@ -6,6 +6,7 @@ import { Icon } from "@/components/Icons";
 import { formatDateTime, inr } from "@/lib/ui/format";
 import {
   canCancelOrder,
+  orderProgressView,
   isActiveOrderStatus,
   orderStatusClass,
   orderStatusLabel,
@@ -64,6 +65,7 @@ export default function OrdersPage() {
   const [cancellingId, setCancellingId] = useState<string | null>(null);
   const [cancelError, setCancelError] = useState<string | null>(null);
   const [cancelSuccess, setCancelSuccess] = useState<string | null>(null);
+  const [cancelAskId, setCancelAskId] = useState<string | null>(null);
   const intervalRef = useRef<number | null>(null);
   const autoTabRef = useRef(false);
 
@@ -258,7 +260,7 @@ export default function OrdersPage() {
               const isCancelled = order.status === "CANCELLED";
               const isDelivered = order.status === "DELIVERED";
               const canCancel = canCancelOrder(order.status);
-              const progressPct = Math.max(0, Math.min(100, Math.round(order.progress)));
+              const prog = orderProgressView(order.status, order.progress);
               return (
                 <article
                   key={order.id}
@@ -280,21 +282,21 @@ export default function OrdersPage() {
                       <div
                         className="progress-track"
                         role="progressbar"
-                        aria-valuenow={progressPct}
+                        aria-valuenow={prog.percent}
                         aria-valuemin={0}
                         aria-valuemax={100}
-                        aria-label={"Delivery progress " + progressPct + " percent (simulated)"}
+                        aria-label={"Delivery progress " + prog.percent + " percent (simulated)"}
                       >
                         <div
                           className={
                             "progress-bar" + (isDelivered ? " delivered" : "") + (isCancelled ? " cancelled" : "")
                           }
-                          style={{ width: progressPct + "%" }}
+                          style={{ width: prog.percent + "%" }}
                         />
                       </div>
                       <ol className="timeline" aria-label="Order timeline">
                         {TIMELINE.map((step, i) => {
-                          const done = idx !== -1 && i < idx;
+                          const done = idx !== -1 && i <= idx;
                           const active = i === idx;
                           return (
                             <li
@@ -351,11 +353,25 @@ export default function OrdersPage() {
                         <button
                           type="button"
                           className="btn btn-danger-ghost btn-sm"
-                          onClick={() => void cancelOrder(order)}
-                          disabled={cancellingId === order.id}
+                          onClick={() => setCancelAskId(order.id)}
                         >
-                          {cancellingId === order.id ? "Cancelling…" : "Cancel order"}
+                          Cancel order
                         </button>
+                      ) : null}
+                      {cancelAskId === order.id ? (
+                        <span className="row-gap">
+                          <span className="small">Cancel this order?</span>
+                          <button
+                            type="button"
+                            className="btn btn-danger btn-sm"
+                            onClick={() => void cancelOrder(order)}
+                          >
+                            Cancel order
+                          </button>
+                          <button type="button" className="btn btn-ghost btn-sm" onClick={() => setCancelAskId(null)}>
+                            Keep order
+                          </button>
+                        </span>
                       ) : null}
                       {isDelivered ? (
                         <Link

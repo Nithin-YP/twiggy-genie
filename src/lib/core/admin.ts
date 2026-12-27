@@ -3,6 +3,7 @@ import { canCancel, computeSimulatedStatus, getSimSpeed } from "@/lib/core/simul
 import { toOrderDTO, type OrderDTO } from "@/lib/core/confirmations";
 import { conflict, notFound, validationError } from "@/lib/errors";
 import { isRole, normalizeRole, type Role } from "@/lib/rbac";
+import { maskEmail } from "@/lib/ui/format";
 
 export interface AdminUserRow {
   id: string;
@@ -112,7 +113,7 @@ export async function getAdminOverview(): Promise<AdminOverview> {
   const users: AdminUserRow[] = userRows.map((u) => ({
     id: u.id,
     displayName: u.displayName,
-    email: u.email,
+    email: maskEmail(u.email),
     role: normalizeRole(u.role),
     isEval: u.isEval,
     createdAt: u.createdAt.toISOString(),
@@ -160,7 +161,7 @@ export async function getAdminOverview(): Promise<AdminOverview> {
       placedAt: o.placedAt.toISOString(),
       restaurantName: o.restaurant?.name ?? o.restaurantId,
       customerName: o.user?.displayName ?? null,
-      customerEmail: o.user?.email ?? null,
+      customerEmail: maskEmail(o.user?.email ?? null),
       itemCount: o.items.reduce((sum, i) => sum + i.qty, 0),
       itemsSummary: o.items.map((i) => `${i.qty} × ${i.name}`).join(", "),
       canCancel: canCancel(status),

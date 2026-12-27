@@ -1,12 +1,18 @@
 import { createHash } from "node:crypto";
 import { prisma } from "@/lib/db";
-import { etaMinutesForRestaurant } from "@/lib/core/geo";
+import { etaMinutesForRestaurant, isCrossCity } from "@/lib/core/geo";
 import { checkDish } from "@/lib/core/guardrails";
 import { computePricing } from "@/lib/core/pricing";
 import { conflict, notFound, validationError, type AppError } from "@/lib/errors";
 import type { DishLike, ProfileLike } from "@/lib/core/types";
 import { entityViolationsForDish } from "@/lib/core/entity-finder";
 import { deliveryFeeEstimateFor } from "@/lib/core/catalog";
+
+export type CityPolicy = "block" | "warn" | "off";
+
+export interface CartPolicyOptions {
+  cityPolicy?: CityPolicy;
+}
 
 export interface CartItemDTO {
   dishId: string;
@@ -16,6 +22,7 @@ export interface CartItemDTO {
   lineTotal: number;
   vegType: string;
   allergens: string[];
+  spiceLevel: number;
 }
 
 export interface CartViewDTO {
@@ -29,6 +36,26 @@ export interface CartViewDTO {
   deliveryFee: number;
   total: number;
   etaMinutes: number | null;
+  addressText: string | null;
+  budgetExceeded: boolean;
+  budgetWarning?: string;
+  cityWarning?: string;
+}
+
+export function cityMismatchMessage(profile: ProfileLike, restaurantCity: string): string {
+  return "This restaurant is in " + restaurantCity + " and doesn't deliver to " + (profile.city || "your city") + ".";
+}
+
+export function cityWarningFor(profile: ProfileLike, restaurantCity: string | null | undefined): string | undefined {
+  if (!restaurantCity || !isCrossCity(profile.city, restaurantCity)) return undefined;
+  return "This restaurant is in " + restaurantCity + ", not " + profile.city + ". It may not be able to deliver to you.";
+}
+
+/** P2: enforced in cart/preview/place for web + Genie (block) and MCP (warn). */
+export function assertCityDeliverable(profile: ProfileLike, restaurantCity: string, policy: CityPolicy | undefined): void {
+  if (policy === "block" && isCrossCity(profile.city, restaurantCity)) {
+    throw conflict("CITY_MISMATCH", cityMismatchMessage(profile, restaurantCity));
+  }
 }
 
 type Tx = Parameters<Parameters<typeof prisma.$transaction>[0]>[0];
@@ -58,6 +85,7 @@ export function toCartView(cart: Awaited<ReturnType<typeof getOrCreateCart>>, pr
     lineTotal: it.dish.price * it.qty,
     vegType: it.dish.vegType,
     allergens: Array.isArray(it.dish.allergens) ? it.dish.allergens.map(String) : [],
+    spiceLevel: it.dish.spiceLevel,
   }));
   const pricing = computePricing(items.map((i) => ({ price: i.price, qty: i.qty })));
   let eta: number | null = null;
@@ -65,6 +93,13 @@ export function toCartView(cart: Awaited<ReturnType<typeof getOrCreateCart>>, pr
     const maxPrep = Math.max(...cart.items.map((it) => it.dish.prepMinutes));
     eta = etaMinutesForRestaurant(maxPrep, cart.restaurant, profile);
   }
+  const warning = cart.restaurant && items.length > 0 ? cityWarningFor(profile, cart.restaurant.city) : undefined;
+  // S4: profile budget is a warning everywhere (cart, preview, Genie) — never a silent block.
+  const budgetExceeded =
+    items.length > 0 && typeof profile.budget === "number" && Number.isFinite(profile.budget) && pricing.total > profile.budget;
+  const budgetWarning = budgetExceeded
+    ? "This total of ₹" + pricing.total + " is over your profile budget of ₹" + profile.budget + ". You can still continue."
+    : undefined;
   return {
     id: cart.id,
     restaurantId: cart.restaurantId,
@@ -76,6 +111,10 @@ export function toCartView(cart: Awaited<ReturnType<typeof getOrCreateCart>>, pr
     deliveryFee: pricing.deliveryFee,
     total: pricing.total,
     etaMinutes: eta,
+    addressText: profile.addressText ?? null,
+    budgetExceeded,
+    ...(budgetWarning ? { budgetWarning } : {}),
+    ...(warning ? { cityWarning: warning } : {}),
   };
 }
 
@@ -91,7 +130,8 @@ function requestHash(payload: unknown): string {
 export async function addToCart(
   userId: string,
   profile: ProfileLike,
-  input: { dishId: string; qty: number; idempotencyKey?: string }
+  input: { dishId: string; qty: number; idempotencyKey?: string },
+  opts?: CartPolicyOptions,
 ): Promise<CartViewDTO> {
   if (!Number.isInteger(input.qty) || input.qty < 1 || input.qty > 20) {
     throw validationError("qty must be an integer between 1 and 20");
@@ -109,6 +149,7 @@ export async function addToCart(
   const dish = await prisma.dish.findUnique({ where: { id: input.dishId }, include: { restaurant: true } });
   if (!dish) throw notFound("Dish");
   if (!dish.restaurant.isOpen) throw conflict("RESTAURANT_CLOSED", "This restaurant is not accepting orders");
+  assertCityDeliverable(profile, dish.restaurant.city, opts?.cityPolicy);
   const dishLike: DishLike = {
     id: dish.id, restaurantId: dish.restaurantId, name: dish.name, vegType: dish.vegType,
     jainFriendly: dish.jainFriendly, spiceLevel: dish.spiceLevel,
@@ -157,12 +198,24 @@ export async function addToCart(
   return view;
 }
 
-export async function setCartItemQty(userId: string, profile: ProfileLike, dishId: string, qty: number): Promise<CartViewDTO> {
+export async function setCartItemQty(
+  userId: string,
+  profile: ProfileLike,
+  dishId: string,
+  qty: number,
+  opts?: CartPolicyOptions,
+): Promise<CartViewDTO> {
   if (!Number.isInteger(qty) || qty < 0 || qty > 20) throw validationError("qty must be an integer between 0 and 20");
   return prisma.$transaction(async (tx) => {
-    const cart = await tx.cart.upsert({ where: { userId }, create: { userId }, update: {}, include: { items: true } });
+    const cart = await tx.cart.upsert({
+      where: { userId },
+      create: { userId },
+      update: {},
+      include: { items: true, restaurant: true },
+    });
     const item = cart.items.find((i) => i.dishId === dishId);
     if (!item) throw notFound("Cart item");
+    if (cart.restaurant) assertCityDeliverable(profile, cart.restaurant.city, opts?.cityPolicy);
     if (qty === 0) await tx.cartItem.delete({ where: { id: item.id } });
     else await tx.cartItem.update({ where: { id: item.id }, data: { qty } });
     const remaining = await tx.cartItem.count({ where: { cartId: cart.id } });

@@ -41,11 +41,8 @@ export default async function AdminPage() {
               </Link>
             </div>
             <p className="hint mt-16">
-              Demo staff accounts are listed on the{" "}
-              <Link href="/login" style={{ textDecoration: "underline", fontWeight: 700 }}>
-                login page
-              </Link>
-              .
+              Staff accounts are issued privately and are not listed on the public{" "}
+              login page.
             </p>
           </div>
         </div>
