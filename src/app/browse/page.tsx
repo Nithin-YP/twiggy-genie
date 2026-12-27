@@ -234,27 +234,16 @@ export default function BrowsePage() {
               representative photos — no account needed to look around.
             </p>
           </div>
-          <div className="listing-head-actions">
-            {me ? (
-              <>
-                <Link href="/dashboard" className="btn btn-ghost btn-sm">
-                  Dashboard
-                </Link>
-                <Link href="/chat" className="btn btn-primary btn-sm">
-                  <Icon name="chat" size={15} /> Ask Genie
-                </Link>
-              </>
-            ) : authChecked ? (
-              <>
-                <Link href="/login?next=%2Fbrowse" className="btn btn-ghost btn-sm">
-                  Log in
-                </Link>
-                <Link href="/login?mode=signup&next=%2Fbrowse" className="btn btn-primary btn-sm">
-                  Create account
-                </Link>
-              </>
-            ) : null}
-          </div>
+          {me ? (
+            <div className="listing-head-actions">
+              <Link href="/dashboard" className="btn btn-ghost btn-sm">
+                Dashboard
+              </Link>
+              <Link href="/chat" className="btn btn-primary btn-sm">
+                <Icon name="chat" size={15} /> Ask Genie
+              </Link>
+            </div>
+          ) : null}
         </div>
 
         {authChecked && !me ? (
