@@ -36,3 +36,6 @@ export function validationError(message: string, details?: unknown): AppError {
 export function unauthorized(message = "Authentication required"): AppError {
   return new AppError("UNAUTHORIZED", message, 401);
 }
+export function forbidden(message = "You do not have permission to do that"): AppError {
+  return new AppError("FORBIDDEN", message, 403);
+}

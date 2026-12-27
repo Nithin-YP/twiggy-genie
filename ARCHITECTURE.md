@@ -2,20 +2,22 @@
 
 ## System shape
 
-One deployable process (`server.ts`, Next.js custom server) with three thin adapters over one framework-free core:
+One deployable process (`server.ts`, Next.js custom server) with thin adapters over one framework-free core:
 
 ```
-External MCP clients ──► POST /mcp ─┐
-REST API routes ────────────────────┼─► CommerceCore services ──► Postgres (Prisma)
-Genie chat route / UI buttons ──────┘        │
-                                  Guardrail engine (pure functions, enforced in services)
+External MCP clients ──► POST /mcp ──────────────┐
+REST API routes ─────────────────────────────────┼─► CommerceCore services ──► Postgres (Prisma)
+Genie chat route / UI buttons ───────────────────┤        │
+Next.js pages (public browse + signed-in app) ───┘   Guardrail engine (pure functions, enforced in services)
+                                                          ▲
+Admin APIs / admin console ──► RBAC (server-side, User.role from DB)
 ```
 
 `scripts/mcp-server.ts` runs the same MCP handler standalone (port 4000) for client testing. The core has no Next/MCP/LLM dependencies, so adapters cannot diverge: MCP, REST, the browse UI and Genie all call the same `addToCart`, `previewOrder`, `placeOrder`, etc. The LLM is never the system of record.
 
 ## Data model
 
-`User` (web accounts with scrypt password hashes; eval users flag-only, no password) · `Profile` (address, optional lat/lng, city, diet, allergens[], budget) · `Restaurant`/`Dish` imported verbatim from the supplied dataset (IDs R001…/D0001… preserved; 120 / 3,000 rows) · `Cart` (one per user, version counter) + `CartItem` · `Confirmation` (snapshot items+totals, stage code hashes, flags, expiry, consent evidence, status) · `Order` + `OrderItem` (price/name/allergen snapshots) · `IdempotencyKey` (per-user/tool/key replay store for `add_to_cart`).
+`User` (web accounts with scrypt password hashes; eval users flag-only, no password; `role` enum `CUSTOMER`/`SUPPORT`/`ADMIN`, default `CUSTOMER`) · `Profile` (address, optional lat/lng, city, diet, allergens[], budget) · `Restaurant`/`Dish` imported verbatim from the supplied dataset (IDs R001…/D0001… preserved; 120 / 3,000 rows) · `Cart` (one per user, version counter) + `CartItem` · `Confirmation` (snapshot items+totals, stage code hashes, flags, expiry, consent evidence, status) · `Order` + `OrderItem` (price/name/allergen snapshots) · `IdempotencyKey` (per-user/tool/key replay store for `add_to_cart`).
 
 ## Guardrails (in code, fail-closed)
 
@@ -46,7 +48,19 @@ Evidence sources differ by channel, verification does not:
 
 ## Auth
 
-One JWT identity (HS256, `twiggy-genie` iss/aud) for web cookie and MCP Bearer. Web login tokens: 7 days; eval tokens: 30 days. `POST /api/eval/token` creates a fresh `isEval` user per call with the brief's exact profile shape and returns `{"token": ...}`; it is rate-limited in-process (20/min/IP — adequate for the contest host, noted as such). Passwords: scrypt (N=16384,r=8,p=1, 64-byte key), timing-safe verify.
+One JWT identity (HS256, `twiggy-genie` iss/aud) for web cookie and MCP Bearer. Web login tokens: 7 days; eval tokens: 30 days. `POST /api/eval-token` creates a fresh `isEval` user per call with the brief's exact profile shape and returns `{"token": ...}`; it is rate-limited in-process (20/min/IP — adequate for the contest host, noted as such). Passwords: scrypt (N=16384,r=8,p=1, 64-byte key), timing-safe verify.
+
+Seeded demo accounts (public, listed on `/login`): `demo@twiggy.local` (CUSTOMER), `support@twiggy.local` (SUPPORT) and `admin@twiggy.local` (ADMIN). New signups always receive `CUSTOMER`; eval users are forced to `CUSTOMER` and reject role changes.
+
+## Web app, public browsing & RBAC
+
+- **Public, no account:** `/` (DB-driven landing: live catalog stats, cuisines, cities, dish spotlight, guardrail/FAQ copy, representative-photo notice), `/browse` (client filters synced to URL: `?q=`, `?city=`, `?cuisine=`, `?vegOnly=`, price, ETA, rating, sort), `/restaurants/[id]` (full menu via `getMenu` with a fixed guest profile `{diet:"nonveg", allergens:[], city:null}`). Public read-only endpoints `GET /api/public/restaurants` and `GET /api/public/restaurants/[id]/menu` wrap the same catalog core; text search is `query` (with `q` accepted as a fallback). Existing auth-required `/api/restaurants`, `/api/restaurants/[id]/menu`, cart, confirmation and order routes are unchanged and still return `401` to guests.
+- **Signup/login on intent:** `AuthPrompt` opens when a guest clicks “Sign in to add”, linking to `/login?mode=signup&next=…` or `/login?next=…`; `safeNext` only accepts same-origin relative paths. After auth the user returns to the restaurant with profile-based guardrails applied. Landing hero search submits `GET /browse?q=…`; dashboard Ask Genie navigates to `/chat?q=…` where the composer is prefilled (never auto-sent).
+- **Signed-in app:** `/dashboard` (greeting, Genie ask bar, active order, city picks, recent orders, cart/profile summary), `/profile`, `/orders` (3 s polling, active/past tabs, simulated timeline, cancel until out for delivery), `/chat` (LangGraph agent, consent buttons, collapsed tool trace, cart), `/browse`, `/restaurants/[id]`.
+- **RBAC:** `Role` enum on `User`; permission matrix in `src/lib/rbac.ts`: `SUPPORT` → `admin.access`; `ADMIN` → `admin.access`, `admin.roles.manage`, `admin.orders.cancel`; `CUSTOMER` → none. `src/lib/core/admin.ts` exposes `getAdminOverview`, `changeUserRole`, `cancelOrderAsStaff`; admin API routes are `GET /api/admin/overview`, `PATCH /api/admin/users/[id]/role`, `POST /api/admin/orders/[id]/cancel`. Every route re-reads the role from the DB via `requirePermission` and returns `401`/`403` as appropriate; admins cannot change their own role; eval users stay `CUSTOMER`; invalid roles return `400`; cancelling an already-cancelled order is idempotent.
+- **Admin console (`/admin`):** server component guards access — unauthenticated visitors are redirected to `/login?next=%2Fadmin`, customers see a 403 access-denied card, staff render `AdminConsole`. The client re-fetches `/api/admin/overview` (silent 20 s poll) and gates role selects / Cancel buttons on `hasPermission`, while the server remains the authority. Support sees a read-only console with an explanatory note.
+- **Design system:** self-hosted Fraunces (display, normal + italic) and Manrope (body) in `public/fonts/`; warm cream/tomato/espresso palette in `src/app/globals.css`; 23 curated food photographs in `public/img/` mapped by cuisine/dish name in `src/lib/ui/cuisine.ts`. Photos are representative stock images, not photos of the specific dishes, and the landing page, item detail and footer say so. Shared shell: `Nav`, `Footer`, `Logo`, `Icons`, `RestaurantCard`, `RestaurantDetail`, `AuthPrompt`.
+- **Media & simulation disclosure:** all imagery is local stock photography (no external CDN); ordering, payment and delivery tracking remain simulated and are labelled as such in the UI, footer and docs.
 
 ## Evals
 
@@ -58,3 +72,6 @@ One JWT identity (HS256, `twiggy-genie` iss/aud) for web cookie and MCP Bearer. 
 - External-client consent observation is host-delegated (above); elicitation-based confirmation is not implemented.
 - G2 “your usual” preference memory is partial (order history exists; one-tap reorder from chat is not implemented).
 - Deployment: live at `https://twiggy-genie-da1q.onrender.com` on Render's free Docker web service with a Neon Postgres database (`render.yaml`, `Dockerfile`). The free instance spins down after ~15 minutes idle, so the first request can take ~45–55 seconds; no uptime ping is configured. Latency of individual Genie turns depends on the routed free Kilo model (observed from a few seconds to ~3 minutes under load), with no client-side timeout or retry UI yet.
+- Food photography is representative stock imagery mapped by cuisine/dish category, not photographs of the actual menu items; prices, ratings and availability come from the supplied dataset.
+- Public demo accounts (customer/support/admin) ship with known passwords for judging and must be disabled or rotated for any real deployment. Guests can browse restaurants in any city, and cross-city cart additions are not blocked (ETA can look large); guardrails still apply to diet/allergens when signed in.
+- Browser verification of the staff Cancel button on a fresh order was done via the API path and inspected UI wiring rather than a single conclusive UI click; role changes and access guards were verified end-to-end in the browser and via API locally.

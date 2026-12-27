@@ -133,7 +133,7 @@ async function jsonErrorMessage(res: Response): Promise<{ message: string; code:
 }
 
 const WELCOME_MESSAGE =
-  "Hi, I'm Genie. Tell me what you're craving — a budget, a spice level, a cuisine — and I'll only suggest dishes that fit your diet and allergens. Your cart and the exact total will appear on the right.";
+  "Hey, I'm Genie. Tell me what you feel like eating — a craving, a budget, a spice level — and I'll find open kitchens and dishes that fit your diet and allergens. I'll never add anything you're allergic to or that breaks your diet, and your cart will show up right here as we go.";
 
 const CHAT_STORAGE_PREFIX = "twiggy_genie_chat_v1_";
 
@@ -289,11 +289,17 @@ export default function ChatPage() {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [messages, traces]);
 
+  // Prefill the composer from a dashboard / landing hand-off (?q=...), without auto-sending.
+  useEffect(() => {
+    const q = new URLSearchParams(window.location.search).get("q");
+    if (q && q.trim()) setInput(q.trim().slice(0, 600));
+  }, []);
+
   const refreshCart = useCallback(async (): Promise<Cart | null> => {
     try {
       const res = await fetch("/api/cart", { credentials: "include" });
       if (res.status === 401) {
-        window.location.href = "/login";
+        window.location.href = "/login?next=%2Fchat";
         return null;
       }
       if (!res.ok) {
@@ -317,7 +323,7 @@ export default function ChatPage() {
       try {
         const res = await fetch("/api/auth/me", { credentials: "include" });
         if (!res.ok) {
-          window.location.href = "/login";
+          window.location.href = "/login?next=%2Fchat";
           return;
         }
         const data = (await res.json()) as { user: MeUser };
@@ -329,7 +335,7 @@ export default function ChatPage() {
         setChecking(false);
         await refreshCart();
       } catch {
-        if (!cancelled) window.location.href = "/login";
+        if (!cancelled) window.location.href = "/login?next=%2Fchat";
       }
     })();
     return () => {

@@ -7,11 +7,18 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+enum Role {
+  CUSTOMER
+  SUPPORT
+  ADMIN
+}
+
 model User {
   id           String   @id @default(cuid())
   email        String?  @unique
   passwordHash String?
   displayName  String?
+  role         Role     @default(CUSTOMER)
   isEval       Boolean  @default(false)
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt

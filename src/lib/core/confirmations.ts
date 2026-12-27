@@ -62,7 +62,7 @@ export interface OrderDTO {
   simulated: true;
 }
 
-function toOrderDTO(order: {
+export function toOrderDTO(order: {
   id: string; status: string; restaurantId: string; restaurant: { name: string } | null;
   subtotal: number; tax: number; deliveryFee: number; total: number; etaMinutes: number;
   prepMinutesSnapshot: number; addressText: string | null; city: string; placedAt: Date;

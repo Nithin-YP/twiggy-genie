@@ -2,6 +2,14 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { Icon } from "@/components/Icons";
+import { formatDateTime, inr } from "@/lib/ui/format";
+import {
+  canCancelOrder,
+  isActiveOrderStatus,
+  orderStatusClass,
+  orderStatusLabel,
+} from "@/lib/ui/orders";
 
 interface OrderItem {
   name: string;
@@ -12,7 +20,11 @@ interface OrderItem {
 interface Order {
   id: string;
   status: string;
+  restaurantId: string;
   restaurantName: string;
+  subtotal: number;
+  tax: number;
+  deliveryFee: number;
   total: number;
   etaMinutes: number;
   etaRemainingMinutes: number;
@@ -20,33 +32,6 @@ interface Order {
   placedAt: string;
   simulated: boolean;
   items: OrderItem[];
-}
-
-function inr(n: number): string {
-  return "₹" + n.toLocaleString("en-IN", { maximumFractionDigits: 2 });
-}
-
-function statusLabel(status: string): string {
-  switch (status) {
-    case "PLACED":
-      return "Placed";
-    case "ACCEPTED":
-      return "Accepted";
-    case "PREPARING":
-      return "Preparing";
-    case "OUT_FOR_DELIVERY":
-      return "Out for delivery";
-    case "DELIVERED":
-      return "Delivered";
-    case "CANCELLED":
-      return "Cancelled";
-    default:
-      return status.replace(/_/g, " ");
-  }
-}
-
-function statusClass(status: string): string {
-  return "status-pill status-" + status.toLowerCase();
 }
 
 const TIMELINE: { key: string; label: string }[] = [
@@ -58,8 +43,7 @@ const TIMELINE: { key: string; label: string }[] = [
 ];
 
 function timelineIndex(status: string): number {
-  const idx = TIMELINE.findIndex((s) => s.key === status);
-  return idx === -1 ? -1 : idx;
+  return TIMELINE.findIndex((s) => s.key === status);
 }
 
 async function errorMessage(res: Response): Promise<string> {
@@ -76,17 +60,19 @@ export default function OrdersPage() {
   const [orders, setOrders] = useState<Order[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [tab, setTab] = useState<"active" | "past">("active");
   const [cancellingId, setCancellingId] = useState<string | null>(null);
   const [cancelError, setCancelError] = useState<string | null>(null);
   const [cancelSuccess, setCancelSuccess] = useState<string | null>(null);
   const intervalRef = useRef<number | null>(null);
+  const autoTabRef = useRef(false);
 
   const fetchOrders = useCallback(async (silent: boolean): Promise<boolean> => {
     if (!silent) setLoading(true);
     try {
       const res = await fetch("/api/orders", { credentials: "include" });
       if (res.status === 401) {
-        window.location.href = "/login";
+        window.location.href = "/login?next=%2Forders";
         return false;
       }
       if (!res.ok) {
@@ -94,8 +80,14 @@ export default function OrdersPage() {
         return false;
       }
       const data = (await res.json()) as { orders: Order[] };
-      setOrders(data.orders ?? []);
+      const list = Array.isArray(data.orders) ? data.orders : [];
+      setOrders(list);
       setError(null);
+      if (!autoTabRef.current) {
+        autoTabRef.current = true;
+        const hasActive = list.some((o) => isActiveOrderStatus(o.status));
+        if (!hasActive && list.length > 0) setTab("past");
+      }
       return true;
     } catch {
       if (!silent) setError("Could not load your orders. Please check your connection and try again.");
@@ -111,14 +103,14 @@ export default function OrdersPage() {
       try {
         const meRes = await fetch("/api/auth/me", { credentials: "include" });
         if (!meRes.ok) {
-          window.location.href = "/login";
+          window.location.href = "/login?next=%2Forders";
           return;
         }
         if (cancelled) return;
         setChecking(false);
         await fetchOrders(false);
       } catch {
-        if (!cancelled) window.location.href = "/login";
+        if (!cancelled) window.location.href = "/login?next=%2Forders";
       }
     })();
     return () => {
@@ -163,7 +155,7 @@ export default function OrdersPage() {
 
   if (checking) {
     return (
-      <main className="page">
+      <main id="main" className="page">
         <div className="container">
           <div className="loading-box">Checking your sign-in…</div>
         </div>
@@ -171,31 +163,45 @@ export default function OrdersPage() {
     );
   }
 
+  const activeOrders = orders.filter((o) => isActiveOrderStatus(o.status));
+  const pastOrders = orders.filter((o) => !isActiveOrderStatus(o.status));
+  const shown = tab === "active" ? activeOrders : pastOrders;
+
   return (
-    <main className="page">
+    <main id="main" className="page orders-page">
       <div className="container">
         <div className="page-head page-head-row">
           <div>
+            <span className="eyebrow">Order history &amp; tracking</span>
             <h1 className="page-title">Your orders</h1>
-            <p className="page-sub mb-0">
-              Progress updates every few seconds. Order tracking here is <strong>simulated</strong> — statuses move on a
-              demo clock, not a real courier.
+            <p className="page-sub">
+              Progress refreshes every few seconds. Order tracking here is <strong>simulated</strong> — statuses move
+              on a demo clock, not a real courier.
             </p>
           </div>
-          <span className="badge badge-spice">Simulated tracking</span>
+          <div className="row-gap">
+            <span className="badge badge-spice">Simulated tracking</span>
+            <Link href="/dashboard" className="btn btn-ghost btn-sm">
+              Dashboard
+            </Link>
+            <Link href="/chat" className="btn btn-primary btn-sm">
+              <Icon name="chat" size={15} /> Order with Genie
+            </Link>
+          </div>
         </div>
 
         {error ? (
           <div className="banner banner-error" role="alert">
             <strong>Could not load orders</strong>
             {error}{" "}
-            <button type="button" className="btn btn-ghost btn-small" onClick={() => void fetchOrders(false)}>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => void fetchOrders(false)}>
               Retry
             </button>
           </div>
         ) : null}
         {cancelError ? (
           <div className="banner banner-error" role="alert">
+            <strong>Cancellation failed</strong>
             {cancelError}
           </div>
         ) : null}
@@ -205,77 +211,109 @@ export default function OrdersPage() {
           </div>
         ) : null}
 
+        <div className="orders-tabs" role="tablist" aria-label="Filter orders">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "active"}
+            className={tab === "active" ? "orders-tab active" : "orders-tab"}
+            onClick={() => setTab("active")}
+          >
+            Active <span className="orders-tab-count">{activeOrders.length}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "past"}
+            className={tab === "past" ? "orders-tab active" : "orders-tab"}
+            onClick={() => setTab("past")}
+          >
+            Past <span className="orders-tab-count">{pastOrders.length}</span>
+          </button>
+        </div>
+
         {loading && orders.length === 0 ? (
           <div className="loading-box">Loading your orders…</div>
-        ) : orders.length === 0 && !error ? (
-          <div className="empty-state">
-            <h3>No orders yet</h3>
-            <p>When you place an order with Genie, it will show up here with simulated live tracking.</p>
-            <div className="row-gap" style={{ justifyContent: "center" }}>
-              <Link href="/chat" className="btn btn-primary btn-small">
+        ) : shown.length === 0 ? (
+          <div className="empty-state orders-empty">
+            <h3>{tab === "active" ? "No active orders" : "No past orders yet"}</h3>
+            <p>
+              {tab === "active"
+                ? "When you place an order with Genie, it shows up here with simulated live tracking and a cancel button while the kitchen is still preparing it."
+                : "Delivered and cancelled orders will collect here once you have ordered."}
+            </p>
+            <div className="row-gap center-row">
+              <Link href="/chat" className="btn btn-primary btn-sm">
                 Order with Genie
               </Link>
-              <Link href="/browse" className="btn btn-ghost btn-small">
+              <Link href="/browse" className="btn btn-ghost btn-sm">
                 Browse restaurants
               </Link>
             </div>
           </div>
         ) : (
-          <div className="orders-list">
-            {orders.map((order) => {
+          <div className="orders-list" role="tabpanel">
+            {shown.map((order) => {
               const idx = timelineIndex(order.status);
               const isCancelled = order.status === "CANCELLED";
               const isDelivered = order.status === "DELIVERED";
-              const canCancel = order.status === "PLACED" || order.status === "ACCEPTED" || order.status === "PREPARING";
+              const canCancel = canCancelOrder(order.status);
               const progressPct = Math.max(0, Math.min(100, Math.round(order.progress)));
-              const placedWhen = new Date(order.placedAt);
               return (
-                <article key={order.id} className="card">
+                <article
+                  key={order.id}
+                  className={isCancelled ? "card order-card is-cancelled" : "card order-card"}
+                >
                   <div className="order-card-head">
                     <div>
                       <h3>{order.restaurantName}</h3>
                       <div className="order-meta">
-                        Order {order.id} · Placed{" "}
-                        {Number.isNaN(placedWhen.getTime())
-                          ? order.placedAt
-                          : placedWhen.toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}{" "}
-                        · Simulated tracking
+                        Order <span className="order-id">{order.id}</span> · Placed{" "}
+                        {formatDateTime(order.placedAt)} · Simulated tracking
                       </div>
                     </div>
-                    <span className={statusClass(order.status)}>{statusLabel(order.status)}</span>
-                  </div>
-
-                  <div
-                    className="progress-track"
-                    role="progressbar"
-                    aria-valuenow={progressPct}
-                    aria-valuemin={0}
-                    aria-valuemax={100}
-                    aria-label={"Delivery progress " + progressPct + " percent"}
-                  >
-                    <div
-                      className={
-                        "progress-bar" + (isDelivered ? " delivered" : "") + (isCancelled ? " cancelled" : "")
-                      }
-                      style={{ width: progressPct + "%" }}
-                    />
+                    <span className={orderStatusClass(order.status)}>{orderStatusLabel(order.status)}</span>
                   </div>
 
                   {!isCancelled ? (
-                    <ol className="timeline" aria-label="Order timeline">
-                      {TIMELINE.map((step, i) => {
-                        const done = idx !== -1 && i < idx;
-                        const active = i === idx;
-                        return (
-                          <li key={step.key} className={"timeline-step" + (done ? " done" : "") + (active ? " active" : "")}>
-                            <span className="timeline-dot" aria-hidden="true" />
-                            {step.label}
-                          </li>
-                        );
-                      })}
-                    </ol>
+                    <>
+                      <div
+                        className="progress-track"
+                        role="progressbar"
+                        aria-valuenow={progressPct}
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-label={"Delivery progress " + progressPct + " percent (simulated)"}
+                      >
+                        <div
+                          className={
+                            "progress-bar" + (isDelivered ? " delivered" : "") + (isCancelled ? " cancelled" : "")
+                          }
+                          style={{ width: progressPct + "%" }}
+                        />
+                      </div>
+                      <ol className="timeline" aria-label="Order timeline">
+                        {TIMELINE.map((step, i) => {
+                          const done = idx !== -1 && i < idx;
+                          const active = i === idx;
+                          return (
+                            <li
+                              key={step.key}
+                              className={
+                                "timeline-step" + (done ? " done" : "") + (active ? " active" : "")
+                              }
+                            >
+                              <span className="timeline-dot" aria-hidden="true" />
+                              {step.label}
+                            </li>
+                          );
+                        })}
+                      </ol>
+                    </>
                   ) : (
-                    <p className="small muted">This order was cancelled, so its timeline has stopped.</p>
+                    <p className="small muted" style={{ marginTop: 12 }}>
+                      This order was cancelled, so its simulated timeline has stopped.
+                    </p>
                   )}
 
                   <ul className="order-items">
@@ -287,6 +325,13 @@ export default function OrdersPage() {
                         <span>{inr(item.price * item.qty)}</span>
                       </li>
                     ))}
+                    <li>
+                      <span>Subtotal · Tax · Delivery</span>
+                      <span>
+                        {inr(order.subtotal)} · {inr(order.tax)} ·{" "}
+                        {order.deliveryFee === 0 ? "Free" : inr(order.deliveryFee)}
+                      </span>
+                    </li>
                   </ul>
 
                   <div className="order-foot">
@@ -296,20 +341,42 @@ export default function OrdersPage() {
                         {isCancelled
                           ? "Cancelled"
                           : isDelivered
-                            ? "Delivered"
-                            : "About " + order.etaRemainingMinutes + " mins remaining (simulated) · ETA " + order.etaMinutes + " mins total"}
+                            ? "Delivered · simulated tracking complete"
+                            : "About " + order.etaRemainingMinutes + " mins remaining (simulated) · ETA " +
+                              order.etaMinutes + " mins total"}
                       </div>
                     </div>
-                    {canCancel ? (
-                      <button
-                        type="button"
-                        className="btn btn-danger-ghost btn-small"
-                        onClick={() => void cancelOrder(order)}
-                        disabled={cancellingId === order.id}
-                      >
-                        {cancellingId === order.id ? "Cancelling…" : "Cancel order"}
-                      </button>
-                    ) : null}
+                    <div className="order-actions">
+                      {canCancel ? (
+                        <button
+                          type="button"
+                          className="btn btn-danger-ghost btn-sm"
+                          onClick={() => void cancelOrder(order)}
+                          disabled={cancellingId === order.id}
+                        >
+                          {cancellingId === order.id ? "Cancelling…" : "Cancel order"}
+                        </button>
+                      ) : null}
+                      {isDelivered ? (
+                        <Link
+                          href={"/restaurants/" + encodeURIComponent(order.restaurantId)}
+                          className="btn btn-ghost btn-sm"
+                        >
+                          Order again
+                        </Link>
+                      ) : null}
+                      {isCancelled ? (
+                        <Link
+                          href={"/restaurants/" + encodeURIComponent(order.restaurantId)}
+                          className="btn btn-ghost btn-sm"
+                        >
+                          View restaurant
+                        </Link>
+                      ) : null}
+                      {order.status === "OUT_FOR_DELIVERY" ? (
+                        <span className="small muted">On its way — cancellation closed</span>
+                      ) : null}
+                    </div>
                   </div>
                 </article>
               );

@@ -2,6 +2,7 @@ import { prisma } from "@/lib/db";
 import { hashPassword, signToken, verifyPassword, verifyToken } from "@/lib/auth";
 import { normalizeAllergens } from "@/lib/core/guardrails";
 import { AppError, notFound, unauthorized, validationError, conflict } from "@/lib/errors";
+import { normalizeRole, type Role } from "@/lib/rbac";
 import type { ProfileLike } from "@/lib/core/types";
 
 export interface ProfileDTO extends ProfileLike {
@@ -13,6 +14,7 @@ export interface UserDTO {
   id: string;
   email: string | null;
   displayName: string | null;
+  role: Role;
   isEval: boolean;
   profile: ProfileDTO;
 }
@@ -48,11 +50,18 @@ export function toProfileDTO(p: {
 }
 
 export function toUserDTO(u: {
-  id: string; email: string | null; displayName: string | null; isEval: boolean;
+  id: string; email: string | null; displayName: string | null; role: string; isEval: boolean;
   profile: Parameters<typeof toProfileDTO>[0] | null;
 }): UserDTO {
   if (!u.profile) throw new AppError("PROFILE_MISSING", "User profile is missing", 500);
-  return { id: u.id, email: u.email, displayName: u.displayName, isEval: u.isEval, profile: toProfileDTO(u.profile) };
+  return {
+    id: u.id,
+    email: u.email,
+    displayName: u.displayName,
+    role: normalizeRole(u.role),
+    isEval: u.isEval,
+    profile: toProfileDTO(u.profile),
+  };
 }
 
 function validateProfileInput(input: ProfileInput) {

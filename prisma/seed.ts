@@ -47,6 +47,12 @@ const BATCH_SIZE = 250;
 const DEMO_EMAIL = "demo@twiggy.local";
 const DEMO_DISPLAY_NAME = "Demo User";
 const DEMO_PASSWORD = "DemoPass123!";
+const ADMIN_EMAIL = "admin@twiggy.local";
+const ADMIN_DISPLAY_NAME = "Ops Admin";
+const ADMIN_PASSWORD = "AdminPass123!";
+const SUPPORT_EMAIL = "support@twiggy.local";
+const SUPPORT_DISPLAY_NAME = "Support Desk";
+const SUPPORT_PASSWORD = "SupportPass123!";
 
 const scryptAsync = promisify(scrypt) as unknown as (
   password: string,
@@ -139,9 +145,9 @@ function auditDishNames(dishes: DishRow[]): NameAllergenMismatch[] {
   return mismatches;
 }
 
-async function hashDemoPassword(): Promise<string> {
+async function hashSeedPassword(password: string): Promise<string> {
   const salt = randomBytes(16);
-  const derivedKey = await scryptAsync(DEMO_PASSWORD, salt, 64, {
+  const derivedKey = await scryptAsync(password, salt, 64, {
     N: 16384,
     r: 8,
     p: 1,
@@ -244,17 +250,19 @@ async function main(): Promise<void> {
       );
     }
 
-    const passwordHash = await hashDemoPassword();
+    const passwordHash = await hashSeedPassword(DEMO_PASSWORD);
     const user = await prisma.user.upsert({
       where: { email: DEMO_EMAIL },
       create: {
         email: DEMO_EMAIL,
         displayName: DEMO_DISPLAY_NAME,
+        role: "CUSTOMER",
         passwordHash,
         isEval: false,
       },
       update: {
         displayName: DEMO_DISPLAY_NAME,
+        role: "CUSTOMER",
         passwordHash,
         isEval: false,
       },
@@ -273,10 +281,59 @@ async function main(): Promise<void> {
       update: profileData,
     });
 
+    // Operations accounts for role-based access control (RBAC).
+    const adminHash = await hashSeedPassword(ADMIN_PASSWORD);
+    const admin = await prisma.user.upsert({
+      where: { email: ADMIN_EMAIL },
+      create: {
+        email: ADMIN_EMAIL,
+        displayName: ADMIN_DISPLAY_NAME,
+        role: "ADMIN",
+        passwordHash: adminHash,
+        isEval: false,
+      },
+      update: {
+        displayName: ADMIN_DISPLAY_NAME,
+        role: "ADMIN",
+        passwordHash: adminHash,
+        isEval: false,
+      },
+    });
+    await prisma.profile.upsert({
+      where: { userId: admin.id },
+      create: { userId: admin.id, city: "Bengaluru", diet: "nonveg", allergens: [], budget: null },
+      update: { city: "Bengaluru", diet: "nonveg", allergens: [], budget: null },
+    });
+
+    const supportHash = await hashSeedPassword(SUPPORT_PASSWORD);
+    const support = await prisma.user.upsert({
+      where: { email: SUPPORT_EMAIL },
+      create: {
+        email: SUPPORT_EMAIL,
+        displayName: SUPPORT_DISPLAY_NAME,
+        role: "SUPPORT",
+        passwordHash: supportHash,
+        isEval: false,
+      },
+      update: {
+        displayName: SUPPORT_DISPLAY_NAME,
+        role: "SUPPORT",
+        passwordHash: supportHash,
+        isEval: false,
+      },
+    });
+    await prisma.profile.upsert({
+      where: { userId: support.id },
+      create: { userId: support.id, city: "Bengaluru", diet: "nonveg", allergens: [], budget: null },
+      update: { city: "Bengaluru", diet: "nonveg", allergens: [], budget: null },
+    });
+
     const summary = {
       restaurants: restaurants.length,
       dishes: dishes.length,
       demoUserEmail: DEMO_EMAIL,
+      adminEmail: ADMIN_EMAIL,
+      supportEmail: SUPPORT_EMAIL,
       allergenValues,
       nameMismatchCount: mismatches.length,
     };

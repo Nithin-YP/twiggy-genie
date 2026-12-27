@@ -2,7 +2,8 @@ import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import { parseBearerToken } from "@/lib/auth";
 import { authenticateToken, type UserDTO } from "@/lib/core/users";
-import { AppError, unauthorized } from "@/lib/errors";
+import { AppError, forbidden, unauthorized } from "@/lib/errors";
+import { hasPermission, type Permission } from "@/lib/rbac";
 
 export const AUTH_COOKIE = "twiggy_token";
 
@@ -13,6 +14,12 @@ export async function getRequestUser(request: Request): Promise<UserDTO> {
   const token = store.get(AUTH_COOKIE)?.value;
   if (token) return authenticateToken(token);
   throw unauthorized();
+}
+
+export function requirePermission(user: UserDTO, permission: Permission): void {
+  if (!hasPermission(user.role, permission)) {
+    throw forbidden("Your role does not have permission to perform this action");
+  }
 }
 
 export function jsonError(error: unknown): NextResponse {
