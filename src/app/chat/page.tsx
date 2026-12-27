@@ -289,11 +289,21 @@ export default function ChatPage() {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [messages, traces]);
 
-  // Prefill the composer from a dashboard / landing hand-off (?q=...), without auto-sending.
+  // Dashboard hand-off (?q=...): send the craving once the user and stored history are ready.
+  // The query param is stripped afterwards so a refresh does not resend the same prompt.
+  const autoSentRef = useRef(false);
   useEffect(() => {
-    const q = new URLSearchParams(window.location.search).get("q");
-    if (q && q.trim()) setInput(q.trim().slice(0, 600));
-  }, []);
+    if (checking || !historyReady || autoSentRef.current) return;
+    const raw = new URLSearchParams(window.location.search).get("q");
+    const q = raw ? raw.trim().slice(0, 600) : "";
+    if (!q) return;
+    autoSentRef.current = true;
+    const url = new URL(window.location.href);
+    url.searchParams.delete("q");
+    window.history.replaceState(null, "", url.pathname + url.search + url.hash);
+    void sendText(q);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [checking, historyReady]);
 
   const refreshCart = useCallback(async (): Promise<Cart | null> => {
     try {
